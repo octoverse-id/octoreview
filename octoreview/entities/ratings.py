@@ -1,7 +1,8 @@
 """Rating aggregates (docs/spec.md sections 3.2, 4.1 and 5.1).
 
-`apply_delta` is the only writer of an entity's rating columns: review transitions, erasure and
-`recompute_ratings` all route through it, and `make check` greps for other writers.
+This module holds the only writers of an entity's rating columns: `apply_delta` (review
+transitions and erasure) and `replace_aggregates` (the `recompute_ratings` repair); `make check`
+greps for other writers. Reads above one entity (the namespace aggregate) sum these columns.
 """
 
 from __future__ import annotations
@@ -93,16 +94,17 @@ def _round(value: Decimal, places: str) -> float:
     return float(value.quantize(Decimal(places), rounding=ROUND_HALF_UP))
 
 
-def summary(entity: Entity | None) -> dict:
-    """The rating summary shape (docs/spec.md section 5.1); zeros for an unknown entity."""
+def summary_from(values: dict[str, int]) -> dict:
+    """The rating summary shape (docs/spec.md section 5.1) for aggregate column values.
 
-    histogram = {
-        str(star): (getattr(entity, field) if entity is not None else 0)
-        for star, field in HISTOGRAM_FIELDS.items()
-    }
-    count = entity.rating_count if entity is not None else 0
+    The one home of the rounding and percent rules: the per-entity summary and the namespace
+    aggregate (`selectors.namespace_aggregate`) both build their summary fields here.
+    """
+
+    histogram = {str(star): values[field] for star, field in HISTOGRAM_FIELDS.items()}
+    count = values["rating_count"]
     if count:
-        average = _round(Decimal(entity.rating_sum) / Decimal(count), "0.01")
+        average = _round(Decimal(values["rating_sum"]) / Decimal(count), "0.01")
         percent = {
             star: _round(Decimal(value) * 100 / Decimal(count), "0.1")
             for star, value in histogram.items()
@@ -115,5 +117,13 @@ def summary(entity: Entity | None) -> dict:
         "rating_average": average,
         "histogram": histogram,
         "histogram_percent": percent,
-        "verified_review_count": entity.verified_review_count if entity is not None else 0,
+        "verified_review_count": values["verified_review_count"],
     }
+
+
+def summary(entity: Entity | None) -> dict:
+    """The summary of one entity; zeros for an unknown entity (the batch query relies on it)."""
+
+    if entity is None:
+        return summary_from(dict.fromkeys(AGGREGATE_FIELDS, 0))
+    return summary_from(current_aggregates(entity))

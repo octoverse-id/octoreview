@@ -12,7 +12,11 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-TINY = ["--entities", "3", "--reviews", "10", "--iterations", "2", "--complete-iterations", "1"]
+# --aggregate-sizes 5: every end-to-end run would otherwise seed the 11k-entity default.
+TINY = [
+    *("--entities", "3", "--reviews", "10", "--iterations", "2", "--complete-iterations", "1"),
+    *("--aggregate-sizes", "5"),
+]
 
 
 def bench(*args: str) -> subprocess.CompletedProcess:
@@ -41,6 +45,9 @@ def test_the_bench_reports_every_endpoint():
     assert budgets["intent"] == 100
     assert budgets["complete, 0.01 MiB image"] == 3000
     assert "review list, 20 with media, 304" in budgets
+    assert budgets["namespace aggregate, 5 entities"] == 100
+    assert budgets["namespace aggregate, 5 entities, grouped"] == 100
+    assert report["aggregate_sizes"] == "5"
     for row in report["results"]:
         assert row["n"] == (1 if row["name"].startswith("complete") else 2)
         assert 0 < row["p50_ms"] <= row["p95_ms"]
@@ -51,6 +58,38 @@ def test_an_unexpected_answer_fails_the_bench():
     run = bench(*TINY, "--image-mib", "20")
     assert run.returncode == 1
     assert "bench failed: intent" in run.stderr
+
+
+def test_the_load_run_needs_postgresql():
+    run = bench(*TINY, "--aggregate-load", "5")
+    assert run.returncode == 2
+    # A substring: argparse prints the usage line first.
+    assert (
+        "--aggregate-load needs PostgreSQL; "
+        'run make bench-postgres BENCH_ARGS="--aggregate-load 30"' in run.stderr
+    )
+
+
+def test_aggregate_sizes_none_skips_the_case():
+    run = bench(*TINY, "--image-mib", "0.01", "--aggregate-sizes", "none", "--json")
+    assert run.returncode == 0, run.stderr
+    report = json.loads(run.stdout)
+    assert report["aggregate_sizes"] == "none"
+    assert not [row for row in report["results"] if "aggregate" in row["name"]]
+
+
+def test_the_load_run_needs_a_budgeted_size(monkeypatch):
+    bench = load_bench()
+    monkeypatch.setenv("DATABASE_URL", "postgres://bench@localhost/bench")
+    with pytest.raises(SystemExit) as exit_info:
+        bench.parse_args(["--aggregate-sizes", "100000", "--aggregate-load", "30"])
+    assert exit_info.value.code == 2
+    args = bench.parse_args(
+        ["--aggregate-sizes", "100000", "--aggregate-load", "30", "--aggregate-load", "0"]
+    )
+    assert (args.aggregate_sizes, args.aggregate_load) == ([100000], 0)
+    args = bench.parse_args(["--aggregate-sizes", "10000,1000,1000", "--aggregate-load", "30"])
+    assert (args.aggregate_sizes, bench.load_size(args.aggregate_sizes)) == ([1000, 10000], 10000)
 
 
 def load_bench():

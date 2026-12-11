@@ -518,6 +518,10 @@ MAX_CONCURRENT_COMPLETIONS = env_int("OCTOREVIEW_MAX_CONCURRENT_COMPLETIONS", 4,
 LIST_MEDIA_LIMIT = env_int("OCTOREVIEW_LIST_MEDIA_LIMIT", 10, minimum=1)
 # Signed read URLs cached per worker for one signing epoch (docs/spec.md section 8); 0 is off.
 MEDIA_URL_CACHE_SIZE = env_int("OCTOREVIEW_MEDIA_URL_CACHE_SIZE", 10_000, minimum=0)
+# PostgreSQL cancels a namespace rating aggregate after this many milliseconds and the API answers
+# 503 query_timeout (docs/spec.md section 5.1), so a slow scan cannot hold a request slot after its
+# client gave up. SQLite has no statement timeout.
+AGGREGATE_TIMEOUT_MS = env_int("OCTOREVIEW_AGGREGATE_TIMEOUT_MS", 5000, minimum=1)
 MEDIA_CORP = os.getenv("OCTOREVIEW_MEDIA_CORP", "cross-origin")
 if MEDIA_CORP not in {"cross-origin", "same-site", "same-origin"}:
     raise ImproperlyConfigured(

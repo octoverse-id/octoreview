@@ -237,12 +237,48 @@ def test_every_event_payload_matches_events_md(api_client, headers, make_key):
             lambda s: s["helpers"][0]["composes"].append("downloadMedia"),
             "composes downloadMedia, which no SDK method calls",
         ),
+        (
+            lambda s: surface_entry(s, "getRatingAggregate").pop("requires_namespace"),
+            "getRatingAggregate: requires_namespace must be true",
+        ),
+        (
+            lambda s: surface_entry(s, "getEntityRating").update(requires_namespace=True),
+            "getEntityRating: requires_namespace must be false",
+        ),
     ],
 )
 def test_surface_drift_fails(mutate, expected):
     broken = surface()
     mutate(broken)
     assert any(expected in problem for problem in contract.check_surface(broken, DOCUMENT))
+
+
+def _aggregate_header(data, name):
+    parameters = data["paths"]["/entities/ratings/aggregate"]["get"]["parameters"]
+    return next(item for item in parameters if item.get("name") == name)
+
+
+def test_requires_namespace_follows_the_openapi_headers():
+    # The OpenAPI side drifts: the operation stops requiring the headers, or requires only one.
+    loose = document()
+    for name in contract.NAMESPACE_HEADERS:
+        _aggregate_header(loose, name)["required"] = False
+    assert any(
+        "getRatingAggregate: requires_namespace must be false" in problem
+        for problem in contract.check_surface(SURFACE, loose)
+    )
+    half = document()
+    _aggregate_header(half, "X-Namespace-ID")["required"] = False
+    assert any(
+        "getRatingAggregate: openapi.yaml requires one namespace header" in problem
+        for problem in contract.check_surface(SURFACE, half)
+    )
+
+
+def test_the_surface_table_shows_the_namespace_column():
+    rendered = contract.render_surface_md(SURFACE)
+    row = next(line for line in rendered.splitlines() if "`getRatingAggregate`" in line)
+    assert "| required |" in row
 
 
 def test_a_stale_surface_table_fails():

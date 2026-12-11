@@ -525,3 +525,59 @@ this file to `server/TODOS.md`. Each item was deferred by the 2026-11-18 /autopl
 - **Cons:** A lifecycle rule change (spec section 7), and a migrated location needs a way out.
 - **Effort:** human S / CC S. **Priority:** P3.
 - **Trigger:** a second storage location in one database (a backend migration).
+
+## Added by the namespace aggregate review (2026-12-10)
+
+### PRD-9: Batch namespace aggregates — DEFERRED
+- **What:** A POST taking up to 100 namespace ids and answering one aggregate each, grant-checked
+  per namespace.
+- **Why:** A listing page showing many stores needs one call, not one per store.
+- **Pros:** One round trip.
+- **Cons:** Per-namespace grant checks in one request are new auth surface; N read-time scans per
+  call, so it likely needs a stored rollup.
+- **Context:** Builds on `entities.selectors.namespace_aggregate` (#92).
+- **Effort:** human M / CC S. **Priority:** P3.
+- **Trigger:** a listing page needs ratings for many namespaces at once.
+
+### PRD-10: Cross-namespace ranking — DEFERRED
+- **What:** `group_by=namespace_id` with sorting by average or count and paging, over a whole
+  application.
+- **Why:** A marketplace leaderboard of stores.
+- **Pros:** Server-side ranking without callers summing.
+- **Cons:** An application-wide scan, sort and paging need their own index and budget; it likely
+  needs a stored per-namespace rollup.
+- **Context:** The namespace aggregate covers one namespace only.
+- **Effort:** human L / CC M. **Priority:** P3.
+- **Trigger:** an operator asks for a ranked list of stores.
+
+### PRD-11: Recent-window aggregate — DEFERRED
+- **What:** `since=` (for example the last 90 days), computed from published reviews.
+- **Why:** A store's recent rating can differ from its all-time rating.
+- **Pros:** Reflects current quality.
+- **Cons:** The stored totals cannot answer it; it needs a review-level scan and a
+  `(tenant, application, namespace, status, published_at)` index.
+- **Context:** The stored aggregate columns are all-time.
+- **Effort:** human L / CC M. **Priority:** P3.
+- **Trigger:** an operator asks for a rating over a recent window.
+
+### PLT-17: Server-side aggregate cache — DEFERRED
+- **What:** A short-TTL cache per scope (deployment fingerprint, tenant, application, namespace,
+  `entity_type`, `group_by`), TTL at most `max-age`.
+- **Why:** Repeat 200s and 304s become O(1) on storefront traffic.
+- **Pros:** Bounds database work per namespace.
+- **Cons:** Workers may answer different values for up to the TTL; a new moving part.
+- **Context:** The aggregate's cost is linear, and a 304 costs the same scan.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** the `--aggregate-load` bench run shows readers slowing review writes, or an
+  operator reports database load from aggregate reads.
+
+### PLT-18: Aggregate concurrency cap — DEFERRED
+- **What:** A per-process cap on concurrent namespace aggregates, like
+  `OCTOREVIEW_MAX_CONCURRENT_COMPLETIONS`, answering 503 past it.
+- **Why:** Aggregates on a large namespace could hold most of the 16 default request slots (2
+  gunicorn workers x 8 threads) for up to the statement timeout.
+- **Pros:** Bounds the slots aggregates can hold, so writes keep a share.
+- **Cons:** A new setting and code; the statement timeout already bounds each scan.
+- **Context:** Start from the `ratings.aggregate` metric and the 503 `query_timeout` count.
+- **Effort:** human S / CC S. **Priority:** P3.
+- **Trigger:** 503 `query_timeout` answers, or request-slot saturation under aggregate traffic.

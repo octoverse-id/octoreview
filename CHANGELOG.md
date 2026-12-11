@@ -7,6 +7,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Namespace rating aggregate (#92): `GET /api/v1/entities/ratings/aggregate` answers one rating
+  summary for a whole namespace (for example a store), optionally filtered to one `entity_type`
+  or split by type with `group_by=entity_type` (at most 100 groups). Each published review weighs
+  the same, inactive entities count, and global entities never do. Both namespace headers are
+  required (a missing or blank one is a 400 naming it, before any grant check) and
+  `include_global` is refused. It sends an `ETag` and answers 304 like the single rating summary,
+  and emits one `ratings.aggregate` metric per 200 or 304. On PostgreSQL the query runs under a
+  statement timeout, `OCTOREVIEW_AGGREGATE_TIMEOUT_MS` (default 5000), past which it answers the
+  new 503 `query_timeout` (retryable, `Retry-After: 5`). `docs/sdk-surface.yaml` marks the
+  operation `requires_namespace: true`, and `make openapi-check` holds that flag to the
+  OpenAPI headers.
+- `make bench` / `make bench-postgres` time the namespace aggregate (`--aggregate-sizes`, default
+  1k and 10k entities, budget p95 < 100 ms at 10k) and, on PostgreSQL, run it under load
+  (`--aggregate-load`, 8 reader processes) next to a review writer.
+- The README's "Rating aggregates" section: a copy-paste block that writes three reviews in a
+  fresh store and reads its aggregate, with usage notes. `scripts/quickstart.sh` replays it in a
+  store namespace of its own and checks the numbers, so CI's `compose-quickstart` covers it.
+- `docs/versioning.md` carries the server/SDK compatibility table the README points to.
+
+### Changed
+
+- The 403 for `application_required_for_namespace` and `application_id_required` names the fix
+  on every endpoint: "Send application_id in the query" (reads) or "in the JSON body" (writes and
+  `POST /entities/ratings/query`), "and resend with the same key". Reasons, status and details
+  are unchanged.
+
 ## [1.2.0] - 2026-12-04
 
 ### Added

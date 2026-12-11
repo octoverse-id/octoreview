@@ -9,6 +9,7 @@ urlpatterns = [
     path("entities", entities.entity_collection, name="entity-collection"),
     path("entities/lookup", entities.entity_lookup, name="entity-lookup"),
     path("entities/ratings/query", entities.ratings_query, name="entity-ratings-query"),
+    path("entities/ratings/aggregate", entities.ratings_aggregate, name="entity-ratings-aggregate"),
     path("entities/<uuid:entity_id>", entities.entity_detail, name="entity-detail"),
     path("entities/<uuid:entity_id>/rating", entities.entity_rating, name="entity-rating"),
     path("reviews", reviews.review_collection, name="review-collection"),

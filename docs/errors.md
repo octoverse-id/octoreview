@@ -27,9 +27,9 @@ Every error response uses one envelope (spec section 11):
 
 **Status:** 400 · **Retryable:** no
 
-**Meaning:** The request body or query failed validation.
+**Meaning:** The request body, query or a required header failed validation.
 
-**Details:** `fields`: an object mapping each field name to a list of messages.
+**Details:** `fields`: an object mapping each field (or header) name to a list of messages.
 
 **Fix:** Correct the listed fields and send the request again.
 
@@ -44,7 +44,9 @@ characters, or used the reserved type `global`.
 
 **Details:** none.
 
-**Fix:** Send both namespace headers or neither.
+**Fix:** Send both namespace headers or neither. An endpoint that requires a namespace
+(`GET /entities/ratings/aggregate`) needs both: without them it answers `validation_error` naming
+the missing header.
 
 **Recovery:** Not retryable as is.
 
@@ -124,8 +126,10 @@ application settings).
 `application_wide_grant_required`, `endpoint_has_no_scope`; plus `required_scope` and
 `grant_scope` when they apply.
 
-**Fix:** Use a key whose grant covers the scope named in `required_scope`, or send the missing
-`application_id`.
+**Fix:** For `application_required_for_namespace` and `application_id_required`, send
+`application_id` (in the query on a read, in the JSON body on a write or on
+`POST /entities/ratings/query`) and resend with the same key. Otherwise use a key whose grant
+covers the scope named in `required_scope`.
 
 **Recovery:** Not retryable as is.
 
@@ -539,3 +543,17 @@ shrink the file to the current policy first. For a limit or quota, free space fi
 **Fix:** Retry after `Retry-After`.
 
 **Recovery:** Retry after `Retry-After`.
+
+### query_timeout
+
+**Status:** 503 · **Retryable:** yes
+
+**Meaning:** PostgreSQL cancelled the namespace rating aggregate at the server's statement timeout
+(`OCTOREVIEW_AGGREGATE_TIMEOUT_MS`, default 5000 ms).
+
+**Details:** none; `Retry-After`.
+
+**Fix:** Retry after `Retry-After`, or narrow the aggregate with `entity_type`. Cache the answer
+(spec section 5.1) so storefront traffic does not repeat the scan.
+
+**Recovery:** Retry after `Retry-After`; the SDKs retry it like every safe read.

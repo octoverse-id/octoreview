@@ -72,6 +72,7 @@ ERROR_CODES: dict[str, ErrorCode] = {
         ErrorCode("storage_unavailable", 503, retryable=True),
         ErrorCode("storage_credentials_expiring", 503, retryable=True),
         ErrorCode("too_many_completions", 503, retryable=True),
+        ErrorCode("query_timeout", 503, retryable=True),
     )
 }
 
@@ -125,6 +126,17 @@ class ApplicationMismatchError(DomainError):
 class PermissionDeniedError(DomainError):
     code = "permission_denied"
     message = "This service key is not granted this action; use a key whose grant covers it."
+
+
+class QueryTimeoutError(DomainError):
+    """PostgreSQL cancelled a read at its statement timeout (`core.db.statement_timeout`)."""
+
+    code = "query_timeout"
+    message = (
+        "The aggregate took longer than the server's limit; retry after Retry-After, or narrow it "
+        "with entity_type."
+    )
+    retry_after = 5
 
 
 class NotFoundError(DomainError):

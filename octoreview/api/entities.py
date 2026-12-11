@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import time
+
 from django.utils import timezone
 from rest_framework import serializers, status
 from rest_framework.decorators import api_view
 
-from octoreview.core import etags
+from octoreview.core import etags, metrics
 from octoreview.core.audit_context import AuditContext
 from octoreview.core.auth import require_scopes
 from octoreview.core.errors import DomainError, NotFoundError
@@ -237,6 +239,96 @@ def ratings_query(request):
 # The batch query is a read sent as POST (100 ids exceed gunicorn's request line); reads accept
 # include_global and take application_id from the body (docs/spec.md section 1).
 ratings_query.cls.read_only_post = True
+
+GROUP_BY_VALUES = ("entity_type",)
+
+
+def aggregate_entity_type(request) -> str | None:
+    """One `entity_type`, or None. `getlist`, never `get`: `get` would keep the last of a
+    repeated key. The comma check runs first, because the pattern refuses a comma too."""
+
+    values = request.query_params.getlist("entity_type")
+    if not values:
+        return None
+    if len(values) > 1 or "," in values[0]:
+        raise DomainError(
+            "Send one entity_type; use group_by=entity_type to split the aggregate by type.",
+            {"fields": {"entity_type": ["One type only."]}},
+        )
+    error = entity_type_error(values[0])
+    if error:
+        raise validation_error({"entity_type": [error]})
+    return values[0]
+
+
+def aggregate_grouped(request) -> bool:
+    values = request.query_params.getlist("group_by")
+    if not values:
+        return False
+    if len(values) != 1 or values[0] not in GROUP_BY_VALUES:
+        raise DomainError(
+            "group_by accepts only entity_type; send group_by=entity_type or drop it.",
+            {"fields": {"group_by": ["Must be entity_type."]}},
+        )
+    return True
+
+
+def aggregate_counts(row: selectors.AggregateRow) -> dict:
+    return {
+        "entity_type": row.entity_type,
+        "entity_count": row.entity_count,
+        "rated_entity_count": row.rated_entity_count,
+        **ratings.summary_from(row.values),
+    }
+
+
+@require_scopes(get="entities:read")
+@api_view(["GET"])
+def ratings_aggregate(request):
+    """The namespace rating aggregate (docs/spec.md section 5.1).
+
+    Inputs answer their 400s in a fixed order: the namespace headers and include_global
+    (BearerTokenPermission, `requires_namespace`), then entity_type, then group_by.
+    """
+
+    started = time.perf_counter()
+    entity_type = aggregate_entity_type(request)
+    grouped = aggregate_grouped(request)
+    result = selectors.namespace_aggregate(request, entity_type=entity_type, grouped=grouped)
+    scope = request.scope_context
+    data = {
+        "namespace_type": scope.namespace_type,
+        "namespace_id": scope.namespace_id,
+        **aggregate_counts(result.total),
+        "groups": ([aggregate_counts(group) for group in result.groups] if grouped else None),
+    }
+    # The whole body is hashed, counts and groups included: registering an unrated entity
+    # changes entity_count, so it changes the ETag (docs/spec.md section 5.3).
+    request_scope = {
+        "tenant_id": request.tenant_id,
+        "application_id": request.application_id,
+        "entity_type": entity_type,
+        "group_by": "entity_type" if grouped else None,
+    }
+    tag = etags.etag("rating-aggregate", etags.deployment(), request_scope, data)
+    not_modified = etags.matches(request, tag)
+    # Never the namespace id: a store id is the operator's data, and the metric only needs the
+    # cost of the endpoint on storefront traffic (docs/spec.md section 16).
+    metrics.emit_metric(
+        metrics.RATINGS_AGGREGATE,
+        tenant_id=request.tenant_id,
+        application_id=request.application_id,
+        entity_count=result.total.entity_count,
+        grouped=grouped,
+        not_modified=not_modified,
+        duration_ms=round((time.perf_counter() - started) * 1000, 1),
+    )
+    if not_modified:
+        return etags.not_modified(tag)
+    return etags.with_validators(data_response(data), tag)
+
+
+ratings_aggregate.cls.requires_namespace = True
 
 
 class SettingsSerializer(serializers.Serializer):

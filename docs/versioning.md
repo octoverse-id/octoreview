@@ -24,6 +24,21 @@ aliases.
 | `edge` | to main's tip | every green CI run on `main` (amd64, unattested, not for production) |
 | `sha-<commit>` | never | the same run as `edge`; SDK CI pins one of these |
 
+## Server and SDK compatibility
+
+The Go (`github.com/octoverse-id/octoreview-go`), PHP (`octoverse-id/octoreview`) and JavaScript
+(`@octoverse-id/octoreview`) SDKs share one version line. Each SDK's `docs/versioning.md` records
+the server images its integration suite ran against.
+
+| SDK | Server | Notes |
+| --- | --- | --- |
+| `0.1.0` | `1.0.0` and later | its integration suites passed against `1.0.0-rc.3` through `1.2.0` ([go](https://github.com/octoverse-id/octoreview-go/blob/main/docs/versioning.md), [php](https://github.com/octoverse-id/octoreview-php/blob/main/docs/versioning.md), [js](https://github.com/octoverse-id/octoreview-js/blob/main/docs/versioning.md)) |
+| `0.2.0` (planned) | `1.3.0` and later for `ratings.aggregate` | the other methods keep working with `1.0.0` and later |
+
+Before SDK `0.2.0`, call `GET /api/v1/entities/ratings/aggregate` (server `1.3.0` and later)
+through REST. A server older than `1.3.0` answers 404 for it; SDK `0.2.0` adds a hint naming the
+server version the method needs.
+
 ## Rules
 
 - Breaking changes are not allowed on `/api/v1` after `1.0.0`; additive changes are minor.

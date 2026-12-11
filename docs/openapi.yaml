@@ -242,6 +242,141 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         default: { $ref: "#/components/responses/Error" }
 
+  /entities/ratings/aggregate:
+    get:
+      operationId: getRatingAggregate
+      tags: [ratings]
+      summary: "The namespace rating aggregate: one summary for every entity in a namespace."
+      description: |
+        Sums the published reviews of every entity in the request's namespace (for example a
+        store), optionally filtered to one `entity_type` or split by `entity_type`. Each review
+        weighs the same; inactive entities count; global entities never do. Both namespace
+        headers are required, `include_global` is refused, and an unknown namespace answers zeros.
+        Needs `entities:read`. Sends an `ETag` (304 on `If-None-Match`) and
+        `Cache-Control: private, max-age=60`; cache it per request scope (spec 5.1). On
+        PostgreSQL a query past `OCTOREVIEW_AGGREGATE_TIMEOUT_MS` answers 503 `query_timeout`.
+      parameters:
+        - $ref: "#/components/parameters/TenantId"
+        - name: X-Namespace-Type
+          in: header
+          required: true
+          description: The namespace to aggregate, for example `store`. `global` is reserved.
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - name: X-Namespace-ID
+          in: header
+          required: true
+          description: The namespace id, for example a store id.
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - name: application_id
+          in: query
+          required: true
+          description: The application the namespace belongs to.
+          schema: { $ref: "#/components/schemas/ScopeId" }
+        - name: entity_type
+          in: query
+          description: |
+            One entity type to aggregate (for a storefront, `product`); a repeated key or a comma
+            is a 400. A type with no entities answers zeros with the type echoed.
+          schema: { type: string, pattern: "^[a-z0-9][a-z0-9_.-]{0,99}$" }
+        - name: group_by
+          in: query
+          description: "`entity_type` splits the aggregate into `groups` (at most 100)."
+          schema: { type: string, enum: [entity_type] }
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The aggregate.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+            Cache-Control: { $ref: "#/components/headers/CacheControl" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/RatingAggregate" }
+              examples:
+                products:
+                  summary: "`entity_type=product`: the store's average product rating"
+                  value:
+                    data:
+                      namespace_type: store
+                      namespace_id: toko-a
+                      entity_type: product
+                      entity_count: 2
+                      rated_entity_count: 2
+                      rating_count: 3
+                      rating_average: 4.0
+                      histogram: { "1": 0, "2": 0, "3": 1, "4": 1, "5": 1 }
+                      histogram_percent: { "1": 0.0, "2": 0.0, "3": 33.3, "4": 33.3, "5": 33.3 }
+                      verified_review_count: 0
+                      groups: null
+                grouped:
+                  summary: "`group_by=entity_type`: the total and one group per type"
+                  value:
+                    data:
+                      namespace_type: store
+                      namespace_id: toko-a
+                      entity_type: null
+                      entity_count: 3
+                      rated_entity_count: 3
+                      rating_count: 4
+                      rating_average: 3.25
+                      histogram: { "1": 1, "2": 0, "3": 1, "4": 1, "5": 1 }
+                      histogram_percent: { "1": 25.0, "2": 0.0, "3": 25.0, "4": 25.0, "5": 25.0 }
+                      verified_review_count: 0
+                      groups:
+                        - entity_type: product
+                          entity_count: 2
+                          rated_entity_count: 2
+                          rating_count: 3
+                          rating_average: 4.0
+                          histogram: { "1": 0, "2": 0, "3": 1, "4": 1, "5": 1 }
+                          histogram_percent: { "1": 0.0, "2": 0.0, "3": 33.3, "4": 33.3, "5": 33.3 }
+                          verified_review_count: 0
+                        - entity_type: service
+                          entity_count: 1
+                          rated_entity_count: 1
+                          rating_count: 1
+                          rating_average: 1.0
+                          histogram: { "1": 1, "2": 0, "3": 0, "4": 0, "5": 0 }
+                          histogram_percent: { "1": 100.0, "2": 0.0, "3": 0.0, "4": 0.0, "5": 0.0 }
+                          verified_review_count: 0
+        "304": { $ref: "#/components/responses/NotModified" }
+        "400":
+          description: |
+            `validation_error`: a missing or blank namespace header, `include_global`, more than one
+            `entity_type`, a `group_by` other than `entity_type`, or more than 100 entity types to
+            group; `invalid_namespace`: an over-long namespace or the reserved type `global`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                missingNamespace:
+                  summary: No namespace headers
+                  value:
+                    error:
+                      code: validation_error
+                      message: "Send X-Namespace-Type and X-Namespace-ID: this endpoint covers one namespace."
+                      details:
+                        fields:
+                          X-Namespace-Type: ["Required for this endpoint."]
+                          X-Namespace-ID: ["Required for this endpoint."]
+                      request_id: req_4f6c2a9b0d1e4c3f8a7b6c5d4e3f2a1b
+                      doc_url: https://github.com/octoverse-id/octoreview/blob/main/docs/errors.md#validation_error
+                      retryable: false
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503":
+          description: "`query_timeout`: PostgreSQL cancelled the aggregate at the statement timeout."
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        default: { $ref: "#/components/responses/Error" }
+
   /entities/{entity_id}:
     parameters:
       - $ref: "#/components/parameters/EntityId"
@@ -1158,6 +1293,7 @@ components:
         - storage_unavailable
         - storage_credentials_expiring
         - too_many_completions
+        - query_timeout
     Error:
       type: object
       required: [error]
@@ -1269,6 +1405,76 @@ components:
         histogram: { $ref: "#/components/schemas/Histogram" }
         histogram_percent: { $ref: "#/components/schemas/HistogramPercent" }
         verified_review_count: { type: integer, minimum: 0 }
+    RatingAggregateGroup:
+      type: object
+      description: The aggregate of one entity type in the namespace.
+      required:
+        - entity_type
+        - entity_count
+        - rated_entity_count
+        - rating_count
+        - rating_average
+        - histogram
+        - histogram_percent
+        - verified_review_count
+      properties:
+        entity_type: { type: string }
+        entity_count:
+          type: integer
+          minimum: 0
+          description: Entities in scope (registered or reviewed); not the catalog size.
+        rated_entity_count:
+          type: integer
+          minimum: 0
+          description: Entities with at least one published review.
+        rating_count: { type: integer, minimum: 0, description: Published reviews. }
+        rating_average: { $ref: "#/components/schemas/RatingAverage" }
+        histogram: { $ref: "#/components/schemas/Histogram" }
+        histogram_percent: { $ref: "#/components/schemas/HistogramPercent" }
+        verified_review_count: { type: integer, minimum: 0 }
+    RatingAggregate:
+      type: object
+      description: |
+        A rating summary for a whole namespace: the rating summary fields plus counts. The average
+        weighs every published review the same.
+      required:
+        - namespace_type
+        - namespace_id
+        - entity_type
+        - entity_count
+        - rated_entity_count
+        - rating_count
+        - rating_average
+        - histogram
+        - histogram_percent
+        - verified_review_count
+        - groups
+      properties:
+        namespace_type: { type: string }
+        namespace_id: { type: string }
+        entity_type:
+          type: [string, "null"]
+          description: The `entity_type` filter, or null.
+        entity_count:
+          type: integer
+          minimum: 0
+          description: Entities in scope (registered or reviewed); not the catalog size.
+        rated_entity_count:
+          type: integer
+          minimum: 0
+          description: Entities with at least one published review.
+        rating_count: { type: integer, minimum: 0, description: Published reviews. }
+        rating_average: { $ref: "#/components/schemas/RatingAverage" }
+        histogram: { $ref: "#/components/schemas/Histogram" }
+        histogram_percent: { $ref: "#/components/schemas/HistogramPercent" }
+        verified_review_count: { type: integer, minimum: 0 }
+        groups:
+          type: [array, "null"]
+          maxItems: 100
+          description: |
+            Null without `group_by`; with `group_by=entity_type`, one item per entity type in
+            codepoint order (empty for an empty scope).
+          items: { $ref: "#/components/schemas/RatingAggregateGroup" }
     RatingsQuery:
       type: object
       required: [application_id, entity_type, external_ids]

@@ -76,7 +76,8 @@ class FakeApi:
     most, or until `close`). A header named "_raw" is a list of header lines sent as written;
     "_early" is a list sent first in a 103 Early Hints block.
     Routes: health, create_review, create_upload, upload_put, complete, rating, review, photo,
-    delete_media, delete_review.
+    delete_media, delete_review, store_products, store_groups. `namespaces` records the
+    X-Namespace-ID each request sent (None without one).
     """
 
     def __init__(
@@ -91,6 +92,7 @@ class FakeApi:
         self.answers: dict[str, tuple[int, dict[str, str], bytes] | str] = {}
         self.media = media
         self.uploaded = b""
+        self.namespaces: list[tuple[str, str | None]] = []
         # Set by close: a stalled answer then lets its connection go.
         self.released = threading.Event()
         api = self
@@ -129,8 +131,10 @@ class FakeApi:
         self.server.shutdown()
         self.server.server_close()
 
-    def route(self, method: str, path: str) -> str:
+    def route(self, method: str, path: str, query: str = "") -> str:
         v1 = "/api/v1"
+        if (method, path) == ("GET", f"{v1}/entities/ratings/aggregate"):
+            return "store_groups" if "group_by=entity_type" in query else "store_products"
         routes = {
             ("GET", f"{v1}/health/ready"): "health",
             ("POST", f"{v1}/reviews"): "create_review",
@@ -168,12 +172,18 @@ class FakeApi:
             "photo": lambda: (200, {"Content-Type": "image/png"}, self.uploaded),
             "delete_media": lambda: data({"id": self.media, "status": "deleted", "url": None}),
             "delete_review": lambda: data({"id": REVIEW, "status": "removed"}),
+            "store_products": lambda: data({"rating_average": 4.5, "rating_count": 2}),
+            "store_groups": lambda: data(
+                {"groups": [{"entity_type": "product"}, {"entity_type": "service"}]}
+            ),
         }[route]()
 
     def handle(self, request: BaseHTTPRequestHandler) -> None:
         length = int(request.headers.get("Content-Length") or 0)
         body = request.rfile.read(length) if length else b""
-        route = self.route(request.command, request.path.split("?")[0])
+        path, _, query = request.path.partition("?")
+        route = self.route(request.command, path, query)
+        self.namespaces.append((route, request.headers.get("X-Namespace-ID")))
         if route == "upload_put":
             self.uploaded = body
         answer = self.answers.get(route) or self.default(route)
@@ -271,8 +281,50 @@ def test_the_quickstart_runs_against_the_contract(fake_api, tmp_path):
         f"review: {REVIEW}",
         "rating: average 5.0 from 1 published review(s)",
         f"photo: {api.photo_url}",  # handed to the reader on purpose
+        "store: product average 4.5 from 2 review(s), grouped by product,service",
     ]
     assert api.uploaded.startswith(b"\x89PNG")
+    # The store steps, and only they, send one fresh namespace.
+    store = [(route, ns) for route, ns in api.namespaces if ns is not None]
+    assert [route for route, _ in store] == [
+        "create_review",
+        "create_review",
+        "create_review",
+        "store_products",
+        "store_groups",
+    ]
+    assert len({ns for _, ns in store}) == 1
+    assert store[0][1].startswith("quickstart-")
+
+
+@pytest.mark.parametrize(
+    "route, body, shown",
+    [
+        (
+            "store_products",
+            {"rating_average": 3.0, "rating_count": 2},
+            "expected rating_average 4.5 from rating_count 2 (README), got 3.0 from 2",
+        ),
+        (
+            "store_groups",
+            {"groups": [{"entity_type": "product"}]},
+            "expected the groups product,service (README), got product",
+        ),
+    ],
+)
+def test_a_store_aggregate_off_the_readme_fails_its_step(fake_api, tmp_path, route, body, shown):
+    api = fake_api()
+    api.answers[route] = (
+        200,
+        {"Content-Type": "application/json"},
+        json.dumps({"data": body}).encode(),
+    )
+
+    result = run("quickstart.sh", api, tmp_path)
+
+    assert result.returncode == 1
+    assert f"quickstart: FAILED at {route} (HTTP 200, request id req-{route})" in result.stderr
+    assert shown in result.stderr
 
 
 def test_a_refused_photo_names_its_own_request_and_no_token(fake_api, tmp_path):
