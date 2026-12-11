@@ -28,6 +28,7 @@ STORAGE_CALL = "storage.call"
 CLEANUP_DELETED = "cleanup_media.deleted"
 CLEANUP_FAILED = "cleanup_media.failed"
 ERASE_COMPLETED = "erase.completed"
+RATINGS_AGGREGATE = "ratings.aggregate"
 
 
 def emit_metric(name: str, **fields) -> None:

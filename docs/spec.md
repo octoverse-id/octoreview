@@ -27,8 +27,8 @@ Release lines:
 | --- | --- |
 | Tenant | `X-Tenant-ID` header, required on every authenticated request. Matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`. Every tenant-owned row carries `tenant_id`, and every query filters on it. |
 | Application | `application_id`, same pattern as the tenant. Required on entities, reviews and media. Travels in the body for writes, in the query for reads, and in the path for settings. If the path, body and query disagree, the request gets 400 `application_mismatch`. |
-| Namespace | Optional `X-Namespace-Type` + `X-Namespace-ID` headers: both or neither, else 400 `invalid_namespace`. Each is at most 100 characters, case-sensitive and never trimmed. `global` is a reserved `namespace_type`. Both null on a row means global. A namespaced entity requires `application_id`. |
-| Namespace reads | A namespaced read excludes global rows unless `include_global=true`. `include_global` on a write is a 400 `validation_error`. When the grant does not cover the global scope, `include_global=true` silently excludes global rows. |
+| Namespace | Optional `X-Namespace-Type` + `X-Namespace-ID` headers: both or neither, else 400 `invalid_namespace`. Each is at most 100 characters, case-sensitive and never trimmed. `global` is a reserved `namespace_type`. Both null on a row means global. A namespaced entity requires `application_id`. An endpoint that requires a namespace (`GET /entities/ratings/aggregate`) answers 400 `validation_error` instead when either header is missing or blank, naming each missing header, before any grant check (section 2). |
+| Namespace reads | A namespaced read excludes global rows unless `include_global=true`. `include_global` on a write is a 400 `validation_error`. When the grant does not cover the global scope, `include_global=true` silently excludes global rows. `GET /entities/ratings/aggregate` refuses `include_global` with any value (400 `validation_error`): global rows never join a namespace aggregate. |
 | Namespace writes | A namespaced write that references a global entity (for example `POST /reviews` with a global `entity_id`) fails the reference lookup with 404 `not_found`. "Write" means a mutating operation, not an HTTP method: `POST /entities/ratings/query` is a read. |
 | Entity | An external resource identified by `(entity_type, external_id)` inside a tenant, application and namespace. `entity_type` matches `^[a-z0-9][a-z0-9_.-]{0,99}$` at creation; `external_id` is 1-255 characters with no control characters. |
 | Author | `author_id` (at most 255 characters) is owned by the caller. A grant holder is trusted: an `author_id` filter selects data, it does not prove ownership. Integrators derive `author_id` from their own authenticated user. |
@@ -61,7 +61,28 @@ stores external entity data (names, prices, descriptions stay with the caller).
 - **Application-wide resources.** `GET/PUT /applications/{id}/settings` and `POST /authors/erase`
   require a global-only or `namespace_wildcard` grant; an exact-namespace grant gets 403.
   `GET /audit-logs` with an exact-namespace grant returns only that namespace's rows.
-- **403 details:** `reason`, `required_scope`, `grant_scope`.
+- **Namespace-only resources.** `GET /entities/ratings/aggregate` declares `requires_namespace`.
+  After authentication and the `X-Tenant-ID` check, and before the namespace headers are parsed
+  and before every grant check:
+  - a request missing either namespace header, or sending a blank one, gets 400
+    `validation_error` `Send X-Namespace-Type and X-Namespace-ID: this endpoint covers one
+    namespace.`, with `details.fields` naming each missing header (`["Required for this
+    endpoint."]`), never `invalid_namespace`'s "send both or neither" or a 403;
+  - a request with `include_global` in the query, whatever its value, gets 400
+    `validation_error` `include_global does not apply to this endpoint; drop it from the query.`
+    (`details.fields.include_global`: `["Not accepted on this endpoint."]`).
+
+  A key without `entities:read`, or without a grant for the tenant, gets the same 400s. The other
+  header rules (100 characters, `global` reserved) still answer `invalid_namespace`.
+- **403 details:** `reason`, `required_scope`, `grant_scope`. The two application reasons name the
+  fix in their message, on every endpoint: `application_required_for_namespace` (a tenant-wide
+  grant on a namespaced request) says `Send application_id in the query and resend with the same
+  key: a namespaced request names one application.`, and `application_id_required` (every grant is
+  bound to an application) says `Send application_id in the query and resend with the same key:
+  this key's grants are bound to an application.` On a write and on `POST
+  /entities/ratings/query`, where the body carries `application_id`, "in the JSON body" replaces
+  "in the query". The other reasons say `This service key is not granted this application or
+  namespace; use a key whose grant covers it.`
 - **Least-privilege keys for a storefront integration** (README "Authentication and tenant scope"
   shows how to create a key):
   - The backend that submits reviews: `reviews:write`, `media:write`, `entities:read`, plus
@@ -326,7 +347,8 @@ The OpenAPI document is `docs/openapi.yaml`.
 - **Lists:** `{"data": [...], "pagination": {"limit", "offset", "count"}}`, with `limit` default
   20 and max 100, `offset` max 10000, ties sorted by `id`. Cursor pagination is deferred (TODOS PLT-9).
 - **Routes:** `/entities/{id}` and `/reviews/{id}` use Django's `<uuid:...>` converter, so
-  `/entities/lookup` and `/entities/ratings/query` never collide with them.
+  `/entities/lookup`, `/entities/ratings/query` and `/entities/ratings/aggregate` never collide
+  with them.
 - **HEAD:** a HEAD response never carries a body, on any route. An operation accepts only the
   methods its row below lists, so HEAD on a GET operation answers 405 (HEAD support there is
   deferred, TODOS PLT-15). The local media download (`/media-files/{token}`), the schema and docs
@@ -341,6 +363,7 @@ The OpenAPI document is `docs/openapi.yaml`.
 | DELETE | `/entities/{id}` (sets `is_active=false`) | `entities:write` |
 | GET | `/entities/{id}/rating` | `entities:read` |
 | POST | `/entities/ratings/query` (batch; a read) | `entities:read` |
+| GET | `/entities/ratings/aggregate` (namespace rating aggregate; both namespace headers required) | `entities:read` |
 | GET / PUT | `/applications/{application_id}/settings` | `settings:read` / `settings:write` |
 | POST | `/reviews` | `reviews:write` (+ `reviews:attest` for `source_ref` or `is_verified_purchase`) |
 | GET | `/reviews` | `reviews:read` (+ `reviews:moderate` for non-published statuses) |
@@ -389,6 +412,66 @@ The OpenAPI document is `docs/openapi.yaml`.
 | `histogram_percent` | same keys, 1 decimal each, all zeros when the count is 0; not guaranteed to sum to 100 |
 | `verified_review_count` | published verified reviews |
 
+**Namespace aggregate** (`GET /entities/ratings/aggregate`, operation `getRatingAggregate`): one
+rating summary for a whole namespace, for example a store (`X-Namespace-Type: store`) whose
+products are its entities.
+
+| Input | Where | Rule |
+| --- | --- | --- |
+| `X-Namespace-Type`, `X-Namespace-ID` | headers | Required; missing, half-sent or blank: 400 (section 2). |
+| `application_id` | query | Required; without it the namespaced request gets 403 `application_required_for_namespace` or `application_id_required` (section 2). |
+| `entity_type` | query | Optional, one type, checked against the entity type rule (section 1). A repeated key or a comma: 400 `validation_error` `Send one entity_type; use group_by=entity_type to split the aggregate by type.` (`details.fields.entity_type`: `["One type only."]`). A valid type with no entities answers zeros with the type echoed. |
+| `group_by` | query | Optional; only `entity_type`. Anything else, the empty value and a repeated key included: 400 `validation_error` `group_by accepts only entity_type; send group_by=entity_type or drop it.` (`["Must be entity_type."]`). Allowed with `entity_type`; `groups` then holds at most one item. |
+| `include_global` | query | Refused (section 2). |
+
+Invalid inputs answer in a fixed order: a missing or blank namespace header, `include_global`,
+then the header values (`invalid_namespace`) and the grant checks (section 2), then `entity_type`,
+`group_by`.
+
+- **Answer:** `data` holds `namespace_type`, `namespace_id`, `entity_type` (the filter, or
+  `null`), `entity_count`, `rated_entity_count`, the rating summary fields above and `groups`.
+  - `entity_count` counts every entity in scope, `rated_entity_count` those with at least one
+    published review. An entity exists once registered or first reviewed, so `entity_count` is
+    not the catalog size.
+  - `rating_average` is the sum of every published rating in scope divided by their count: each
+    review weighs the same. It is not the mean of the entity averages. Rounding and percentages
+    follow the rating summary.
+  - `groups` is `null` without `group_by`. With `group_by=entity_type` it lists one item per entity
+    type in scope (`entity_type`, `entity_count`, `rated_entity_count` and the summary fields),
+    ordered by `entity_type` in codepoint order; the top-level fields stay the total. An empty
+    scope gives `groups: []`. More than 100 entity types in scope answers 400 `validation_error`
+    `This namespace has more than 100 entity types; filter with entity_type instead of
+    group_by.` (`details.fields.group_by`: `["Too many entity types."]`).
+  - An unknown or empty namespace answers 200 with zeros (`rating_average: null`), never 404.
+- **Scope.** The namespace only: global entities never count, even when the grant covers them,
+  and reviews written without namespace headers sit on global entities. Inactive entities count,
+  so a store cannot raise its rating by delisting poorly rated products; this is deliberate and
+  not configurable. An entity cannot move namespaces, so a product that changes store keeps its
+  reviews in the old namespace.
+- **Computation.** One query sums the stored per-entity aggregate columns (3.2) over the scope; no
+  table, write path or event is added. The cost is linear in the namespace's entity count, and a
+  304 costs the same query (17).
+- **Timeout.** On PostgreSQL the query runs in its own transaction under a local
+  `statement_timeout` of `OCTOREVIEW_AGGREGATE_TIMEOUT_MS` (default 5000). A cancelled query
+  answers 503 `query_timeout` (retryable, `Retry-After: 5`): `The aggregate took longer than the
+  server's limit; retry after Retry-After, or narrow it with entity_type.` SQLite has no statement
+  timeout.
+- **Usage notes** (README "Rating aggregates"):
+  - The unfiltered total covers every type in the namespace; a `merchant` entity holding seller
+    reviews in the same namespace blends in. A storefront shows `entity_type=product`, labelled
+    as an average product rating: it rolls up item reviews (a buyer who reviews five products of
+    one order counts five times), so it is not a seller rating. Review a `merchant` entity for
+    that.
+  - Compute shares such as 4-5 stars from `histogram` counts divided by `rating_count`, rounded
+    once, never by adding `histogram_percent` values. At zero reviews show no average.
+  - Cache the response for up to `max-age=60`, keyed by the full base URL, a non-secret
+    fingerprint of the API key (never the key), tenant, application, namespace type and id,
+    `entity_type` and `group_by`, encoded as a structured tuple such as a JSON array (namespace
+    ids may contain ordinary delimiters). Store the body with its ETag, revalidate with
+    `If-None-Match`, reuse the stored body on 304, and never fetch it once per page view.
+  - The SDKs retry a timed-out or 503 aggregate like every safe read (up to 3 attempts by
+    default), so a caller adds no retry loop of its own; each retry repeats the same scan.
+
 ### 5.2 Reviews
 
 - **Create.** `POST /reviews` takes `entity_id`, or `entity_type` + `external_id`, plus
@@ -429,11 +512,11 @@ author; on a list it is already filtered to that author.
 
 ### 5.3 Caching
 
-- Rating summaries, batch summaries and review lists and details send
+- Rating summaries, batch summaries, namespace aggregates and review lists and details send
   `Cache-Control: private, max-age=60` and
   `Vary: Authorization, X-Tenant-ID, X-Namespace-Type, X-Namespace-ID`.
-- **Validators** (gate d17b, after rc.1 and before `v1.0.0`). Review lists and details and the
-  single rating summary send a strong `ETag` and answer `If-None-Match` (weak comparison, a list or
+- **Validators** (gate d17b, after rc.1 and before `v1.0.0`). Review lists and details, the
+  single rating summary and the namespace aggregate send a strong `ETag` and answer `If-None-Match` (weak comparison, a list or
   `*`) with `304 Not Modified`, which repeats the `ETag` and `Cache-Control` and has no body. The
   ETag is computed from the rows the view already loaded, so a 304 runs no media query and signs
   no URL.
@@ -446,6 +529,10 @@ author; on a list it is already filtered to that author.
     status transitions, attestation and erasure change the body without bumping it. Every review
     write saves `updated_at`, and every media write bumps `media_version`.
   - Rating summaries hash the entity id and the aggregate columns.
+  - The namespace aggregate hashes the server version and read-URL settings, the request scope
+    (tenant, application, `entity_type`, `group_by`) and its whole `data`, counts and groups
+    included, so registering an unrated entity changes it. The aggregate query runs for a 304
+    too: the ETag is computed from its result.
   - The batch POST never sends validators.
   - A body gets no `ETag` when a URL in it could not be signed (`url_unavailable`), or expires
     before the epoch end plus `max(TTL/2, max-age)`: a 304 can come up to the epoch end, and the
@@ -950,6 +1037,7 @@ namespace_type, namespace_id, resource_type, resource_id, request_id, data}`. Pa
 | 503 | `storage_unavailable` | `backend`, `operation` (`Retry-After`) |
 | 503 | `storage_credentials_expiring` | — (`Retry-After`) |
 | 503 | `too_many_completions` | — (`Retry-After`) |
+| 503 | `query_timeout` | — (`Retry-After`) |
 
 `retryable` is true for 409 `complete_in_progress`, 409 `upload_changed` and every 503.
 Errors on the local token paths carry CORS headers.
@@ -1126,6 +1214,7 @@ in the same database, migrating first: with `DJANGO_SUPERUSER_PASSWORD` set it r
 | `OCTOREVIEW_MAX_CONCURRENT_COMPLETIONS` | 4 | per process |
 | `OCTOREVIEW_LIST_MEDIA_LIMIT` | 10 | |
 | `OCTOREVIEW_MEDIA_URL_CACHE_SIZE` | 10000 | signed read URLs cached per worker for one signing epoch (8); `0` is off |
+| `OCTOREVIEW_AGGREGATE_TIMEOUT_MS` | 5000 | PostgreSQL statement timeout for a namespace rating aggregate (5.1); 503 `query_timeout` past it |
 | `OCTOREVIEW_MEDIA_CORS_ORIGINS` | empty | |
 | `OCTOREVIEW_MEDIA_CORP` | `cross-origin` | |
 | `OCTOREVIEW_DEFAULT_*`, `OCTOREVIEW_*_CEILING` | 6.1 | |
@@ -1146,7 +1235,10 @@ in the same database, migrating first: with `DJANGO_SUPERUSER_PASSWORD` set it r
   - `media.intent|ready|rejected`, with reason and backend;
   - `storage.call`, with backend, operation, latency and outcome;
   - `quota.rejected`, `outbox.lag_seconds`, `outbox.dead_letter_count`;
-  - `cleanup_media.deleted|failed`, `erase.completed`.
+  - `cleanup_media.deleted|failed`, `erase.completed`;
+  - `ratings.aggregate`, one per 200 or 304 of `GET /entities/ratings/aggregate`, with
+    `tenant_id`, `application_id`, `entity_count`, `grouped`, `not_modified` and `duration_ms`,
+    never the namespace id (a 4xx or 5xx shows in the request log instead).
 - **Alerts** (`docs/operations.md`): outbox lag over 10 minutes; storage error rate over 5% for
   5 minutes; cleanup failures for 1 hour; any dead letter. A nightly `recompute_ratings --check`
   CronJob also runs.
@@ -1169,12 +1261,26 @@ These are [estimated, re-measure] values.
 - Review list p95 < 150 ms for 20 reviews with media (local signing).
 - Intent p95 < 100 ms.
 - Complete p95 < 3 s for a 10 MiB image.
+- Namespace aggregate p95 < 100 ms for 10k entities, ungrouped and grouped. The cost is linear in
+  the namespace's entity count, and a 304 runs the same query; a 100k-entity namespace is measured
+  for reference only, with no budget.
 
 Query-count budgets (`django_assert_max_num_queries`) are the CI gate. `scripts/bench.py` (gate
 d17b) is report-only: it prints p50/p95 per endpoint against these budgets and never fails on one.
 - `make bench` (SQLite) and `make bench-postgres` (a throwaway PostgreSQL 17 container) seed 1k
   entities and 10k reviews, plus a page of 20 reviews with three images each. The script creates
   and drops its own database and a temporary media root on `local`, so it never touches real data.
+- The namespace aggregate case seeds one namespace per `--aggregate-sizes` value (default
+  `1000,10000`; `none` skips it), each mixing `product` (90%) and `service` (10%) entities, 80% of
+  them with 1-3 published reviews, inserted round-robin with a decoy namespace as large as the
+  largest size. It checks the seeded counts through the API before timing, then reports
+  `namespace aggregate, {n} entities` and `..., grouped`; rows up to 10k carry the 100 ms budget.
+  `--aggregate-load SECONDS` (PostgreSQL only; `make bench-postgres` passes 30) runs 8 aggregate
+  reader processes against one review writer in the largest namespace up to 10k, after the writer
+  alone for as long. Processes, not threads: reader threads would hold the writer off the GIL and
+  the writer's p95 would measure that. It reports the aggregate p95 under load and the
+  review-write p95 with and without readers, each also as SQL time, plus `load_write_p95_ratio`;
+  it checks that `rating_count` rose by the reviews written.
 - It times requests in-process, through the middleware, auth, DRF and the ORM, with request logging
   off; network and gunicorn time are not included. Besides the budgets it reports the rating
   summary, the review detail, the newest page of all reviews, and the budgeted list with a warm URL
@@ -1189,7 +1295,8 @@ d17b) is report-only: it prints p50/p95 per endpoint against these budgets and n
   three contract gates and the README retry-safety tables are generated from it.
 - **Surface.** Every SDK covers `entities`, `reviews` (including revisions, moderation with the
   version guard, attestation, the author path and moderation-queue filters), `media`, `ratings`
-  (including batch and a `ratings.get({entityType, externalId})` helper), `settings`,
+  (including batch, the namespace aggregate and a `ratings.get({entityType, externalId})`
+  helper), `settings`,
   `authors.erase`, `auditLogs`, `health` and `webhooks`.
 - **Clients.**
   - `fromEnv()` reads the four `OCTOREVIEW_*` variables.
@@ -1197,6 +1304,9 @@ d17b) is report-only: it prints p50/p95 per endpoint against these budgets and n
     an explicit "global" override) and `includeGlobal` on reads.
   - Every request sends `User-Agent: octoreview-<lang>/<version>`.
   - Read results expose `etag` and accept `ifNoneMatch`.
+  - An operation marked `requires_namespace: true` in the surface file (`getRatingAggregate`)
+    checks the resolved namespace before the network: without one, or with a per-call global
+    override, it throws the SDK's configuration error and sends nothing.
 - **Uploads.** `media.uploadFile(reviewId, path)`, `media.uploadBytes(reviewId, bytes,
   contentType)` and `media.uploadStream(reviewId, stream, contentType, sizeBytes)` run intent →
   PUT → complete and return the ready media.
@@ -1230,7 +1340,8 @@ d17b) is report-only: it prints p50/p95 per endpoint against these budgets and n
   released contract. It:
   - checks every called operation's method, path and parameters, every mapped error code, and the
     response schema ref of every called operation;
-  - checks the surface file in both directions;
+  - checks the surface file in both directions, including its list of operations that require a
+    namespace;
   - calls every required operation through a recording transport with distinguishable values and
     compares method, path, headers, query and body;
   - decodes response fixtures captured from the container harness (`make fixtures`), asserting
@@ -1374,6 +1485,11 @@ attempt-key fallback for stores without conditional copy (PLT-14). See
 | 45 | S3 emulator (CI and the compose `s3` profile) | MinIO (plan, Eng T1) | RustFS 1.0.6, pinned by digest: MinIO's images left Docker Hub and Quay in September 2026, and RustFS passed every spike check (week-1 spike, [`storage.md`](storage.md)) |
 | 46 | Stores without conditional copy | the attempt-key fallback (Eng N4) | not built in line 1; `check_storage` refuses such a store (week-1 spike; TODOS PLT-14) |
 | 47 | `storage-emulators` path filter and nightly run | from the first emulator (plan) | full run on every pull request in line 1; the filter arrives with the line-2 emulators |
+| 48 | Missing or half-sent namespace on `GET /entities/ratings/aggregate` | 400 `invalid_namespace` or a grant 403 (existing paths; DX taste d8b) | 400 `validation_error` naming the missing header, before any grant check (namespace aggregate review, gate d8a) |
+| 49 | Namespace aggregate statement timeout | none; the cost is linear and documented (first draft) | 5 s on PostgreSQL, 503 `query_timeout` (Eng, gate d9a) |
+| 50 | `ratings.aggregate` metric fields | `entity_count`, `grouped`, `not_modified`, `duration_ms` (CEO, DX) | adds `tenant_id` and `application_id` (Eng) |
+| 51 | Retrying a timed-out aggregate | at most one retry (DX) | the SDKs retry it like every safe read (Eng) |
+| 52 | Aggregate cache key | the namespace (CEO); server origin, API key, scope (DX) | full base URL, a non-secret API-key fingerprint, tenant, application, namespace, `entity_type`, `group_by`, as a structured tuple (Eng) |
 
 ## 22. Spec decisions
 
@@ -1387,7 +1503,7 @@ These are values the plan left open; this file settles them.
 | Quota exceeded at phase 3 | 422 `media_rejected` with reason `over_quota` |
 | Completion cap exceeded | 503 `too_many_completions` |
 | Local token errors | 403 `*_token_invalid`, 410 `*_token_expired`, 409 `upload_already_completed` |
-| Half-set namespace headers | 400 `invalid_namespace` |
+| Half-set namespace headers | 400 `invalid_namespace`; 400 `validation_error` on an endpoint that requires a namespace (section 2) |
 | Path/body/query application disagreement | 400 `application_mismatch` |
 | Erased review fields | `title`/`body` → `null`; `author_metadata`/`metadata` → `{"erased": true}`; `source_ref` → `null` |
 | Event envelope and `data` fields | section 10 |

@@ -118,6 +118,21 @@ def test_every_operation_matches_the_contract(api_client, headers, admin, contra
     query = {"application_id": "app-1", "entity_type": "product", "external_ids": ["sku-1", "x"]}
     ratings = api_client.post("/api/v1/entities/ratings/query", query, format="json", **h)
     assert check(ratings, "queryRatings").json()["data"][1]["entity_id"] is None
+    store = headers(admin, **{"X-Namespace-Type": "store", "X-Namespace-ID": "toko-a"})
+    store_review = {key: value for key, value in review_body.items() if key != "entity_id"}
+    store_review.update(entity_type="product", external_id="sku-store", source_ref="order-2")
+    check(api_client.post("/api/v1/reviews", store_review, format="json", **store), "createReview")
+    aggregate_url = f"/api/v1/entities/ratings/aggregate?{APP}"
+    aggregate = check(api_client.get(aggregate_url, **store), "getRatingAggregate")
+    assert aggregate.json()["data"]["rating_count"] == 1
+    grouped = check(
+        api_client.get(aggregate_url + "&group_by=entity_type", **store), "getRatingAggregate"
+    )
+    assert [group["entity_type"] for group in grouped.json()["data"]["groups"]] == ["product"]
+    revalidated = api_client.get(aggregate_url, HTTP_IF_NONE_MATCH=aggregate["ETag"], **store)
+    assert check(revalidated, "getRatingAggregate").status_code == 304
+    unscoped = check(api_client.get(aggregate_url, **h), "getRatingAggregate")
+    assert unscoped.status_code == 400
 
     # --- media ----------------------------------------------------------------------------------
     media_url = f"/api/v1/reviews/{rid}/media?{APP}"

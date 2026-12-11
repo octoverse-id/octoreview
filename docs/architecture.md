@@ -52,7 +52,7 @@ lands in one of these modules, check the sibling service in the same PR (AGENTS.
 | octoreview module | octonomy source | Changes |
 | --- | --- | --- |
 | `core/models.py` | `core/models.py` | adds `SCOPE_ID_PATTERN` (ids start with an alphanumeric) |
-| `core/errors.py` | `core/errors.py` | registry of every code; `doc_url` and `retryable`; 401 split; 500 envelope |
+| `core/errors.py` | `core/errors.py` | registry of every code; `doc_url` and `retryable`; 401 split; 500 envelope; `query_timeout` (503) |
 | `core/pagination.py` | `core/pagination.py` | default 20, max 100, offset cap 10000, no next/previous links |
 | `core/middleware.py` | `core/middleware.py` | inbound request ids validated to 100 characters; route template instead of path |
 | `core/logging.py` | `core/logging.py` | scrubs token paths, signed query parameters, bearer and service keys, and a token-shaped `kid.payload.signature` string anywhere (the route 404 echoes the path) |
@@ -60,7 +60,7 @@ lands in one of these modules, check the sibling service in the same PR (AGENTS.
 | `core/auth.py`, `core/namespaces.py` | `core/auth.py`, `core/versioning.py` | no v2 surface or rollout switches; `application_mismatch` and application-wide grants per spec section 2 |
 | `service_auth/models.py` | `service_auth/models.py` | unchanged |
 | `service_auth/services.py` | `service_auth/services.py` | `ocr` key prefix; unknown scopes refused |
-| `service_auth/permissions.py` | `core/auth.py` (`BearerTokenPermission`) | moved above `core`; 403 details `reason`, `required_scope`, `grant_scope` |
+| `service_auth/permissions.py` | `core/auth.py` (`BearerTokenPermission`) | moved above `core`; 403 details `reason`, `required_scope`, `grant_scope`; a view's `requires_namespace` answers 400 for a missing or blank namespace header or any `include_global`, before the namespace parse and every grant check (octonomy has no such attribute; proposed upstream with #92); the `application_required_for_namespace` and `application_id_required` 403s name the fix ("Send application_id in the query" or "in the JSON body") |
 | `service_auth/management/commands/*` | same | `--json`; unknown scope exits 2 listing valid scopes |
 | `audit/models.py`, `audit/services.py` | same | `aggregate_type`/`aggregate_id`; no tag columns; a missing audit context is a bug, not a skipped row |
 | `events/models.py`, `events/services.py` | same | `resource_type`/`resource_id`; no actor column; payloads refuse personal fields |

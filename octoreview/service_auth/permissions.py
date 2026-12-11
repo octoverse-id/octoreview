@@ -27,6 +27,49 @@ from octoreview.core.validators import scope_id_error
 from octoreview.service_auth.services import authenticate_service_token
 
 LAST_USED_UPDATE_INTERVAL = timedelta(seconds=60)
+NAMESPACE_HEADERS = ("X-Namespace-Type", "X-Namespace-ID")
+APPLICATION_REASONS = {
+    "application_required_for_namespace": "a namespaced request names one application",
+    "application_id_required": "this key's grants are bound to an application",
+}
+
+
+def require_namespace(request) -> None:
+    """For a view with `requires_namespace = True`: both namespace headers, and no include_global.
+
+    Checked before `scope_from_headers` and every grant check, so the caller learns the missing
+    header first (never `invalid_namespace`'s "send both or neither", never a grant 403). A blank
+    header counts as missing. The texts say "this endpoint": any view can set the attribute.
+    """
+
+    missing = [name for name in NAMESPACE_HEADERS if not (request.headers.get(name) or "").strip()]
+    if missing:
+        raise DomainError(
+            "Send X-Namespace-Type and X-Namespace-ID: this endpoint covers one namespace.",
+            {"fields": {name: ["Required for this endpoint."] for name in missing}},
+        )
+    # Any value, a malformed one included, so the caller never gets the generic parse error.
+    if "include_global" in request.query_params:
+        raise DomainError(
+            "include_global does not apply to this endpoint; drop it from the query.",
+            {"fields": {"include_global": ["Not accepted on this endpoint."]}},
+        )
+
+
+def not_granted_message(reason: str, request, view) -> str:
+    """The 403 text for an ungranted scope; the two application reasons name the fix."""
+
+    why = APPLICATION_REASONS.get(reason)
+    if why is None:
+        return (
+            "This service key is not granted this application or namespace; use a key whose "
+            "grant covers it."
+        )
+    # Where canonical_application_id reads it: the query on a read, the JSON body on a write
+    # or on a read sent as POST (`read_only_post`).
+    body = not is_read_request(request, view) or getattr(view, "read_only_post", False)
+    where = "in the JSON body" if body else "in the query"
+    return f"Send application_id {where} and resend with the same key: {why}."
 
 
 class BearerTokenPermission(BasePermission):
@@ -69,6 +112,8 @@ class BearerTokenPermission(BasePermission):
             )
         request.required_scope = scope
 
+        if getattr(view, "requires_namespace", False):
+            require_namespace(request)
         scope_context = scope_from_headers(request)
         request.scope_context = scope_context
         is_read = is_read_request(request, view)
@@ -114,8 +159,7 @@ class BearerTokenPermission(BasePermission):
             elif not any(grant.application_id in (None, application_id) for grant in scoped):
                 reason = "application_not_granted"
             raise PermissionDeniedError(
-                "This service key is not granted this application or namespace; use a key whose "
-                "grant covers it.",
+                not_granted_message(reason, request, view),
                 {"reason": reason, "required_scope": scope, "grant_scope": granted_scopes(request)},
             )
 

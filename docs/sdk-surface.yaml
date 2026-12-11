@@ -7,7 +7,9 @@
 # Method notation: Go `Client.<Resource>.<Method>(ctx, params)`, PHP
 # `$client-><resource>()-><method>($params)`, JS `client.<resource>.<method>(params)`.
 # Parameters are path, query and JSON body fields; headers (tenant, namespace, actor) are client
-# settings with per-call overrides.
+# settings with per-call overrides. `requires_namespace: true` marks an operation whose OpenAPI
+# entry requires both namespace headers: the SDK checks the resolved namespace before sending, and
+# `make openapi-check` fails when the flag and the OpenAPI headers disagree.
 
 retry_classes:
   safe: A read. The SDK retries on timeouts, 503 and 429, honoring Retry-After.
@@ -92,6 +94,14 @@ operations:
     retry: safe
     required: [application_id, entity_type, external_ids]
     optional: [include_global]
+  - operation: getRatingAggregate
+    go: Ratings.Aggregate
+    php: ratings()->aggregate
+    js: ratings.aggregate
+    retry: safe
+    requires_namespace: true
+    required: [application_id]
+    optional: [entity_type, group_by]
 
   # --- settings ----------------------------------------------------------------------------------
   - operation: getApplicationSettings

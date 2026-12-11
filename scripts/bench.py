@@ -1,10 +1,12 @@
 #!/usr/bin/env python
 """Report-only latency bench (docs/spec.md section 17, gate d17b).
 
-Seeds a throwaway database with 1k entities and 10k reviews, plus a page of 20 reviews with media.
-It uses Django's test-database machinery, so it never touches the configured database. Then it
-times the budgeted endpoints in-process, through the middleware, auth, DRF and the ORM, on the
-`local` backend; network and gunicorn time are not in the numbers.
+Seeds a throwaway database with 1k entities and 10k reviews, plus a page of 20 reviews with media,
+and one store namespace per `--aggregate-sizes` value for the namespace rating aggregate. It uses
+Django's test-database machinery, so it never touches the configured database. Then it times the
+budgeted endpoints in-process, through the middleware, auth, DRF and the ORM, on the `local`
+backend; network and gunicorn time are not in the numbers. On PostgreSQL, `--aggregate-load`
+also runs aggregate readers against a review writer.
 
 Report-only: a budget overrun is printed, never fatal (contradiction row 40; the query-count
 budgets are the CI gate). It exits 1 only when a request answers unexpectedly, so a broken bench
@@ -16,6 +18,7 @@ here, so it never collides with the test suite's `test_octoreview`.
 
     make bench                      # SQLite
     make bench-postgres             # a throwaway PostgreSQL 17 container (needs Docker)
+    make bench-postgres BENCH_ARGS="--aggregate-sizes 100000 --aggregate-load 0"
     uv run python scripts/bench.py --help
 """
 
@@ -25,7 +28,9 @@ import argparse
 import json
 import logging
 import math
+import multiprocessing
 import os
+import queue
 import random
 import shutil
 import sys
@@ -52,6 +57,19 @@ ADMIN_SCOPES = [
     "reviews:moderate",
     "media:write",
 ]
+
+
+# The namespace aggregate (docs/spec.md sections 5.1 and 17): sizes up to this carry the budget,
+# larger ones are reference numbers.
+AGGREGATE_BUDGET_MS = 100
+AGGREGATE_BUDGETED_SIZE = 10_000
+LOAD_READERS = 8
+# How long the reader processes may take to start Django and report ready.
+READY_TIMEOUT = 120
+AGGREGATE_URL = f"/api/v1/entities/ratings/aggregate?application_id={APP}"
+LOAD_NEEDS_POSTGRES = (
+    '--aggregate-load needs PostgreSQL; run make bench-postgres BENCH_ARGS="--aggregate-load 30"'
+)
 
 
 class BenchError(Exception):
@@ -121,10 +139,149 @@ def parse_args(argv):
     parser.add_argument("--image-mib", type=float, default=10, help="size of the completed image")
     parser.add_argument("--seed", type=int, default=7, help="random seed for the batch ids")
     parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    parser.add_argument(
+        "--aggregate-sizes",
+        default="1000,10000",
+        help="entities per seeded store namespace for the namespace aggregate, comma-separated; "
+        "`none` skips the case",
+    )
+    parser.add_argument(
+        "--aggregate-load",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help=f"PostgreSQL only: {LOAD_READERS} aggregate reader processes against one review "
+        "writer for SECONDS, after the writer alone for SECONDS; 0 is off (the last value wins)",
+    )
     args = parser.parse_args(argv)
     if min(args.entities, args.reviews, args.iterations, args.complete_iterations) < 1:
         parser.error("every count must be at least 1")
+    args.aggregate_sizes = aggregate_sizes(parser, args.aggregate_sizes)
+    if args.aggregate_load < 0:
+        parser.error("--aggregate-load must be 0 (off) or a number of seconds")
+    if args.aggregate_load:
+        # settings.py reads DATABASE_URL, and SQLite is its default.
+        if not os.environ.get("DATABASE_URL", "").startswith(("postgres://", "postgresql://")):
+            parser.error(LOAD_NEEDS_POSTGRES)
+        if load_size(args.aggregate_sizes) is None:
+            parser.error(
+                f"--aggregate-load runs on a seeded size up to {AGGREGATE_BUDGETED_SIZE}; add one "
+                "to --aggregate-sizes, or pass --aggregate-load 0"
+            )
     return args
+
+
+def aggregate_sizes(parser, raw: str) -> list[int]:
+    if raw.strip().lower() == "none":
+        return []
+    try:
+        sizes = sorted({int(part) for part in raw.split(",")})
+    except ValueError:
+        parser.error("--aggregate-sizes takes comma-separated counts, or none")
+    if not sizes or sizes[0] < 1:
+        parser.error("--aggregate-sizes takes counts of at least 1, or none")
+    return sizes
+
+
+def load_size(sizes: list[int]) -> int | None:
+    """The namespace the load run reads: the largest seeded size that carries the budget."""
+
+    budgeted = [size for size in sizes if size <= AGGREGATE_BUDGETED_SIZE]
+    return max(budgeted) if budgeted else None
+
+
+@dataclass
+class Namespace:
+    """One seeded store and what the aggregate must answer for it."""
+
+    namespace_id: str
+    entity_count: int = 0
+    rating_count: int = 0
+    entity_types: set[str] = field(default_factory=set)
+    product_ids: list[str] = field(default_factory=list)
+
+    @property
+    def headers(self) -> dict:
+        return {"X-Namespace-Type": "store", "X-Namespace-ID": self.namespace_id}
+
+
+class SqlTimer:
+    """A `connection.execute_wrapper` that adds each query's time to `total` (seconds)."""
+
+    def __init__(self):
+        self.total = 0.0
+
+    def __call__(self, execute, sql, params, many, context):
+        started = time.perf_counter()
+        try:
+            return execute(sql, params, many, context)
+        finally:
+            self.total += time.perf_counter() - started
+
+
+def collect(out, kind: str, timeout: float) -> list:
+    """One `kind` message from each load reader; a reader's error fails the bench."""
+
+    payloads = []
+    while len(payloads) < LOAD_READERS:
+        try:
+            message, payload = out.get(timeout=timeout)
+        except queue.Empty:
+            raise BenchError(f"aggregate load: a reader sent no {kind} in {timeout} s") from None
+        if message == "error":
+            raise BenchError(f"aggregate load: a reader failed: {payload}")
+        payloads.append(payload)
+    return payloads
+
+
+def load_reader(database: str, token: str, namespace_id: str, start, stop, out) -> None:
+    """One aggregate reader process: Django on the bench's database, idle until `start`, then
+    the aggregate in a loop until `stop`. Sends ("ready", None), then ("samples", [(wall ms,
+    SQL ms), ...]), or ("error", why) on any failure."""
+
+    try:
+        import django
+
+        django.setup()
+        from django.db import connection
+
+        # The bench's throwaway database, set before the first query: never the configured one.
+        connection.settings_dict["NAME"] = database
+        logging.disable(logging.INFO)
+        warnings.filterwarnings("ignore", message="No directory at", category=UserWarning)
+        from django.test.utils import setup_test_environment
+        from rest_framework.test import APIClient
+
+        setup_test_environment()
+        client = APIClient()
+        headers = {
+            "HTTP_AUTHORIZATION": f"Bearer {token}",
+            "HTTP_X_TENANT_ID": TENANT,
+            "HTTP_X_NAMESPACE_TYPE": "store",
+            "HTTP_X_NAMESPACE_ID": namespace_id,
+        }
+        timer = SqlTimer()
+        samples = []
+        try:
+            with connection.execute_wrapper(timer):
+                out.put(("ready", None))
+                start.wait()
+                while not stop.is_set():
+                    timer.total = 0.0
+                    started = time.perf_counter()
+                    response = client.get(AGGREGATE_URL, **headers)
+                    if response.status_code != 200:
+                        raise BenchError(
+                            f"GET {AGGREGATE_URL} answered {response.status_code}, not 200: "
+                            f"{response.content[:300]!r}"
+                        )
+                    samples.append(((time.perf_counter() - started) * 1000, timer.total * 1000))
+        finally:
+            # An open connection would keep the bench from dropping its database.
+            connection.close()
+        out.put(("samples", samples))
+    except Exception as exc:  # noqa: BLE001 - any failure is sent, and fails the bench
+        out.put(("error", f"{type(exc).__name__}: {exc}"))
 
 
 class Bench:
@@ -143,11 +300,22 @@ class Bench:
             result[f"HTTP_{name.upper().replace('-', '_')}"] = value
         return result
 
-    def call(self, name: str, expected: int, method: str, path: str, token: str, body=None, **h):
+    def call(
+        self,
+        name: str,
+        expected: int,
+        method: str,
+        path: str,
+        token: str,
+        body=None,
+        client=None,
+        **h,
+    ):
+        client = client or self.client
         if method == "GET":
-            response = self.client.get(path, **self.headers(token, **h))
+            response = client.get(path, **self.headers(token, **h))
         else:
-            response = self.client.generic(
+            response = client.generic(
                 method,
                 path,
                 json.dumps(body or {}),
@@ -201,19 +369,22 @@ class Bench:
         from octoreview.reviews.models import Review, ReviewStatus
         from octoreview.service_auth.services import create_service_client_token
 
-        def key(name, scopes):
+        def key(name, scopes, *, wildcard=False):
             grant = {
                 "tenant_id": TENANT,
                 "application_id": APP,
                 "namespace_type": None,
                 "namespace_id": None,
-                "namespace_wildcard": False,
+                "namespace_wildcard": wildcard,
                 "scopes": scopes,
             }
             return create_service_client_token(name=name, grants=[grant])[0]
 
         self.admin = key("bench-admin", ADMIN_SCOPES)
         self.reader = key("bench-reader", ["entities:read", "reviews:read"])
+        # The global-only keys above get 403 in a namespace.
+        self.store_reader = key("bench-store-reader", ["entities:read"], wildcard=True)
+        self.store_writer = key("bench-store-writer", ["reviews:write"], wildcard=True)
 
         entities = Entity.objects.bulk_create(
             Entity(
@@ -240,6 +411,7 @@ class Bench:
             ),
             batch_size=1000,
         )
+        self.seed_namespaces(now)
         recompute_ratings(repair=True)
         self.rated_entity = str(entities[0].id)
 
@@ -288,6 +460,217 @@ class Bench:
                 for i in range(rounds)
             )
         ]
+
+    def seed_namespaces(self, now) -> None:
+        """One store per size, plus a decoy as large as the largest, inserted round-robin so no
+        namespace's rows sit together on adjacent heap pages. 90% `product`, 10% `service`; 80%
+        of the entities carry 1-3 published reviews. `recompute_ratings` fills the aggregates."""
+
+        from octoreview.entities.models import Entity
+        from octoreview.reviews.models import Review, ReviewStatus
+
+        sizes = self.args.aggregate_sizes
+        self.namespaces = {size: Namespace(f"agg-{size}") for size in sizes}
+        if not sizes:
+            return
+        stores = [(self.namespaces[size], size) for size in sizes]
+        stores.append((Namespace("agg-decoy"), max(sizes)))
+        rows, ratings = [], []
+        for index in range(max(sizes)):
+            for store, size in stores:
+                if index >= size:
+                    continue
+                entity_type = "service" if index % 10 == 9 else "product"
+                external_id = f"{store.namespace_id}-{index}"
+                rows.append(
+                    Entity(
+                        tenant_id=TENANT,
+                        application_id=APP,
+                        namespace_type="store",
+                        namespace_id=store.namespace_id,
+                        entity_type=entity_type,
+                        external_id=external_id,
+                    )
+                )
+                count = 0 if index % 5 == 4 else 1 + index % 3
+                ratings.append(count)
+                store.entity_count += 1
+                store.rating_count += count
+                store.entity_types.add(entity_type)
+                if entity_type == "product":
+                    store.product_ids.append(external_id)
+        entities = Entity.objects.bulk_create(rows, batch_size=1000)
+        Review.objects.bulk_create(
+            (
+                Review(
+                    tenant_id=TENANT,
+                    application_id=APP,
+                    # A review carries its entity's namespace, as the API writes it: without
+                    # it these rows would join the global review list the bench times.
+                    namespace_type=entity.namespace_type,
+                    namespace_id=entity.namespace_id,
+                    entity=entity,
+                    author_id=f"buyer-{number}",
+                    rating=1 + self.random.randrange(5),
+                    status=ReviewStatus.PUBLISHED,
+                    published_at=now,
+                )
+                for entity, count in zip(entities, ratings, strict=True)
+                for number in range(count)
+            ),
+            batch_size=1000,
+        )
+
+    def aggregate(self, store: Namespace, query: str = "", client=None) -> dict:
+        response = self.call(
+            "aggregate",
+            200,
+            "GET",
+            AGGREGATE_URL + query,
+            self.store_reader,
+            client=client,
+            **store.headers,
+        )
+        return response.json()["data"]
+
+    def check_namespace(self, store: Namespace) -> None:
+        """The seeded counts, through the API: a wrong namespace id answers 200 with zeros, and
+        timing an empty scan would read as a fast one."""
+
+        grouped = self.aggregate(store, "&group_by=entity_type")
+        answered = (grouped["entity_count"], grouped["rating_count"], len(grouped["groups"]))
+        seeded = (store.entity_count, store.rating_count, len(store.entity_types))
+        if answered != seeded:
+            raise BenchError(
+                f"namespace {store.namespace_id}: the aggregate answered entities, reviews and "
+                f"groups {answered}, not the seeded {seeded}"
+            )
+
+    def run_aggregates(self) -> list[Result]:
+        results = []
+        for size, store in self.namespaces.items():
+            self.check_namespace(store)
+            budget = AGGREGATE_BUDGET_MS if size <= AGGREGATE_BUDGETED_SIZE else None
+            for suffix, query in (("", ""), (", grouped", "&group_by=entity_type")):
+                results.append(
+                    timed(
+                        Result(f"namespace aggregate, {size} entities{suffix}", budget_ms=budget),
+                        self.args.iterations,
+                        lambda _, store=store, query=query: self.aggregate(store, query),
+                    )
+                )
+        return results
+
+    # --- the aggregate under load (PostgreSQL) -------------------------------------------------
+
+    def write_for(self, store: Namespace, seconds: float) -> list[tuple[float, float]]:
+        """Publish reviews in `store` through the API for `seconds`: (wall ms, SQL ms) each."""
+
+        from django.db import connection
+
+        timer = SqlTimer()
+        deadline = time.monotonic() + seconds
+        samples = []
+        with connection.execute_wrapper(timer):
+            while time.monotonic() < deadline:
+                number = self.writes
+                body = {
+                    "application_id": APP,
+                    "entity_type": "product",
+                    "external_id": store.product_ids[number % len(store.product_ids)],
+                    "author_id": f"load-writer-{number}",
+                    "rating": 1 + number % 5,
+                }
+                timer.total = 0.0
+                started = time.perf_counter()
+                self.call(
+                    "load write",
+                    201,
+                    "POST",
+                    "/api/v1/reviews",
+                    self.store_writer,
+                    body,
+                    **store.headers,
+                )
+                samples.append(((time.perf_counter() - started) * 1000, timer.total * 1000))
+                self.writes += 1
+        return samples
+
+    def run_load(self) -> tuple[list[Result], dict]:
+        """The writer alone for `--aggregate-load` seconds, then the writer with LOAD_READERS
+        aggregate readers for as long. Readers are processes, not threads: reader threads would
+        keep the writer's thread off the GIL, and its p95 (SQL time included, since a query's
+        thread waits for the GIL to read the result) would measure that, not the database."""
+
+        from django.db import connection
+
+        size = load_size(self.args.aggregate_sizes)
+        if not self.args.aggregate_load or size is None:
+            return [], {}
+        store = self.namespaces[size]
+        seconds = self.args.aggregate_load
+        self.writes = 0
+        before = self.aggregate(store)["rating_count"]
+        spawn = multiprocessing.get_context("spawn")
+        out, start, stop = spawn.Queue(), spawn.Event(), spawn.Event()
+        reader_args = (
+            connection.settings_dict["NAME"],
+            self.store_reader,
+            store.namespace_id,
+            start,
+            stop,
+            out,
+        )
+        readers = [
+            spawn.Process(target=load_reader, args=reader_args, daemon=True)
+            for _ in range(LOAD_READERS)
+        ]
+        for reader in readers:
+            reader.start()
+        try:
+            # Every reader set up and idle first: Django starting in 8 processes would load the
+            # baseline.
+            collect(out, "ready", READY_TIMEOUT)
+            alone = self.write_for(store, seconds)
+            start.set()
+            loaded = self.write_for(store, seconds)
+            stop.set()
+            reads = [sample for batch in collect(out, "samples", 60) for sample in batch]
+        finally:
+            start.set()
+            stop.set()
+            for reader in readers:
+                reader.join(timeout=30)
+                if reader.is_alive():
+                    reader.terminate()
+        if not alone or not loaded or not reads:
+            raise BenchError("aggregate load: a phase completed no request; raise the seconds")
+        after = self.aggregate(store)["rating_count"]
+        if after - before != self.writes:
+            raise BenchError(
+                f"aggregate load: rating_count rose by {after - before}, not by the "
+                f"{self.writes} reviews written"
+            )
+
+        def rows(name: str, samples) -> list[Result]:
+            return [
+                Result(name, [wall for wall, _ in samples]),
+                Result(f"{name}, SQL time", [sql for _, sql in samples]),
+            ]
+
+        results = [
+            *rows(f"namespace aggregate, {size} entities, {LOAD_READERS} readers + writer", reads),
+            *rows("review write, no readers", alone),
+            *rows(f"review write, {LOAD_READERS} aggregate readers", loaded),
+        ]
+        summary = {
+            "load_seconds": seconds,
+            "load_reads": len(reads),
+            "load_writes": self.writes,
+            # The release PR blocks above 2 (docs/spec.md section 17) [estimated threshold].
+            "load_write_p95_ratio": round(results[4].percentile(95) / results[2].percentile(95), 2),
+        }
+        return results, summary
 
     # --- timing -----------------------------------------------------------------------------
 
@@ -401,7 +784,7 @@ class Bench:
         return results
 
 
-def report(args, results: list[Result], vendor: str) -> str:
+def report(args, results: list[Result], vendor: str, load: dict | None = None) -> str:
     from django.conf import settings
 
     context = {
@@ -411,6 +794,8 @@ def report(args, results: list[Result], vendor: str) -> str:
         "iterations": args.iterations,
         "url_cache_size": settings.MEDIA_URL_CACHE_SIZE,
         "storage_backend": settings.STORAGE_BACKEND,
+        "aggregate_sizes": ",".join(map(str, args.aggregate_sizes)) or "none",
+        **(load or {}),
     }
     rows = [result.as_dict() for result in results]
     if args.json:
@@ -419,14 +804,14 @@ def report(args, results: list[Result], vendor: str) -> str:
         "octoreview bench (report-only; docs/spec.md section 17): "
         + ", ".join(f"{k} {v}" for k, v in context.items()),
         "",
-        f"{'endpoint':<46} {'n':>5} {'p50 ms':>9} {'p95 ms':>9}  budget p95",
+        f"{'endpoint':<62} {'n':>5} {'p50 ms':>9} {'p95 ms':>9}  budget p95",
     ]
     for row in rows:
         budget = row["budget_p95_ms"]
         verdict = "" if budget is None else (" over" if row["over_budget"] else " ok")
         budget_text = "" if budget is None else f"< {budget:g} ms{verdict}"
         lines.append(
-            f"{row['name']:<46} {row['n']:>5} {row['p50_ms']:>9.2f} {row['p95_ms']:>9.2f}  "
+            f"{row['name']:<62} {row['n']:>5} {row['p50_ms']:>9.2f} {row['p95_ms']:>9.2f}  "
             + budget_text
         )
     return "\n".join(lines)
@@ -461,7 +846,9 @@ def main(argv=None) -> int:
         bench = Bench(args)
         bench.seed()
         results = bench.run()
-        print(report(args, results, connection.vendor))
+        results += bench.run_aggregates()
+        load_results, load = bench.run_load()
+        print(report(args, results + load_results, connection.vendor, load))
     except BenchError as exc:
         print(f"bench failed: {exc}", file=sys.stderr)
         return 1

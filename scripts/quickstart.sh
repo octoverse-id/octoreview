@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The curl quickstart (README; CI `compose-quickstart`): create a review, upload a photo through
-# intent, PUT and complete, then read the rating summary and fetch the photo URL.
+# intent, PUT and complete, then read the rating summary and fetch the photo URL. Last, it replays
+# the README's "Rating aggregates" block in a store namespace of its own (CI runs the script twice
+# on one stack) and checks the README's numbers.
 # Usage: scripts/quickstart.sh [path/to/.octoreview-dev.env]   (make up or make run writes it)
 # Names the failed step, its request id and a one-line reason (scripts/report.py), never a
 # response or a URL: the review's body carries its signed media URL, the upload and photo URLs
@@ -73,6 +75,8 @@ fail() {
 
 # Signed URLs read so far: every later report keeps them out too.
 seen=""
+# The store namespace `api` sends, when set (the rating aggregate steps).
+namespace=""
 # request_id HEADERS CODE BODY [URL]: the X-Request-Id (or a store's x-amz-request-id) of the
 # response curl reported as CODE, else the request_id of its error envelope in BODY, or "-".
 request_id() {
@@ -121,6 +125,7 @@ api() {
     -X "$method"
     -H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID")
   [ -n "$data" ] && args+=(-H 'Content-Type: application/json' -d "$data")
+  [ -n "$namespace" ] && args+=(-H "X-Namespace-Type: store" -H "X-Namespace-ID: $namespace")
   # A connection error leaves curl's -o file as it was: clear the last step's response first.
   rm -f "$work/body" "$work/headers" "$work/curl-error"
   last_step=$step
@@ -269,6 +274,29 @@ if [ -n "$problem" ]; then
   fail photo_get "$signed_status" "$signed_id" "$work/reason"
 fi
 
+# The README's "Rating aggregates" block: two products and one service in a fresh store, then the
+# store's product aggregate and its split by entity type.
+namespace="quickstart-$(date +%s)-$RANDOM"
+for item in product:sku-1:5 product:sku-2:4 service:delivery:2; do
+  IFS=: read -r entity_type external_id stars <<<"$item"
+  api store_review POST /reviews "{\"application_id\": \"$app\", \"entity_type\": \"$entity_type\",
+    \"external_id\": \"$external_id\", \"author_id\": \"$author\", \"rating\": $stars}"
+done
+api store_products GET "/entities/ratings/aggregate?application_id=$app&entity_type=product"
+products=$(field '"{} from {}".format(d["data"]["rating_average"], d["data"]["rating_count"])')
+if [ "$products" != "4.5 from 2" ]; then
+  echo "expected rating_average 4.5 from rating_count 2 (README), got $products" >"$work/reason"
+  fail store_products "$last_code" "$(last_id)" "$work/reason"
+fi
+api store_groups GET "/entities/ratings/aggregate?application_id=$app&group_by=entity_type"
+groups=$(field '",".join(group["entity_type"] for group in d["data"]["groups"])')
+if [ "$groups" != "product,service" ]; then
+  echo "expected the groups product,service (README), got $groups" >"$work/reason"
+  fail store_groups "$last_code" "$(last_id)" "$work/reason"
+fi
+namespace=""
+
 echo "review: $review_id"
 echo "rating: $rating"
 echo "photo: $photo_url"
+echo "store: product average $products review(s), grouped by $groups"

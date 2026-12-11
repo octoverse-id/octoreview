@@ -53,9 +53,11 @@ test-postgres: ## Run the test suite on PostgreSQL in Docker (needs Docker)
 bench: ## Report-only latency bench on SQLite (docs/spec.md section 17; BENCH_ARGS=--help)
 	$(PYTEST_SETTINGS) uv run python scripts/bench.py $(BENCH_ARGS)
 
-bench-postgres: ## The latency bench on a throwaway PostgreSQL 17 container (needs Docker)
+# --aggregate-load 30 comes first: a later value in BENCH_ARGS wins (argparse keeps the last one),
+# so BENCH_ARGS="--aggregate-load 0" turns the load run off.
+bench-postgres: ## The latency bench on a throwaway PostgreSQL 17 container, with the aggregate load run (needs Docker)
 	@command -v docker >/dev/null || { echo "bench-postgres needs Docker; install it or use make bench" >&2; exit 1; }
-	@$(PYTEST_SETTINGS) ./scripts/test-postgres.sh $(PG_CONTAINER)-bench $(PG_BENCH_PORT) postgres://postgres:postgres@localhost:$(PG_BENCH_PORT)/octoreview uv run python scripts/bench.py $(BENCH_ARGS)
+	@$(PYTEST_SETTINGS) ./scripts/test-postgres.sh $(PG_CONTAINER)-bench $(PG_BENCH_PORT) postgres://postgres:postgres@localhost:$(PG_BENCH_PORT)/octoreview uv run python scripts/bench.py --aggregate-load 30 $(BENCH_ARGS)
 
 test-storage: ## Run the S3 tests and check_storage against an S3-compatible emulator (needs Docker)
 	@command -v docker >/dev/null || { echo "test-storage needs Docker; install it" >&2; exit 1; }

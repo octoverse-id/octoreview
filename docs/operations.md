@@ -29,6 +29,7 @@ titles or bodies). Request logs record the route template and the request id, ne
 | `cleanup_media.deleted` | `count`, `swept`, `backend` | each `cleanup_media` run |
 | `cleanup_media.failed` | `count`, `backend` | each `cleanup_media` run |
 | `erase.completed` | scope, `reviews_redacted`, `pending_media_deletes` | an author erasure finished its last batch |
+| `ratings.aggregate` | `tenant_id`, `application_id`, `entity_count`, `grouped`, `not_modified`, `duration_ms` | each 200 or 304 of `GET /entities/ratings/aggregate`, never the namespace id. Its cost is linear in `entity_count` and a 304 costs the same scan: watch `duration_ms` and the 503 `query_timeout` count in the request log (`OCTOREVIEW_AGGREGATE_TIMEOUT_MS`). |
 | `outbox.lag_seconds` | `seconds`, `backlog` | each dispatcher run: the age of the oldest deliverable event |
 | `outbox.dead_letter_count` | `count` | each dispatcher run |
 | `outbox_dispatch_summary` | per-run counts, `backlog`, `lag_seconds` | each dispatcher run |

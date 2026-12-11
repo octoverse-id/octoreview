@@ -365,7 +365,7 @@ Every `/api/v1` call except health carries a service key and a tenant:
 | --- | --- | --- |
 | `Authorization: Bearer <key>` | yes | a service key (`ocr_...`) |
 | `X-Tenant-ID` | yes | the tenant the key is granted |
-| `X-Namespace-Type`, `X-Namespace-ID` | both or neither | an optional namespace inside the application |
+| `X-Namespace-Type`, `X-Namespace-ID` | both or neither; both required by `GET /entities/ratings/aggregate` | an optional namespace inside the application, for example one store of a marketplace |
 | `X-Actor-ID` | no | who acted, recorded in the audit log |
 
 Create a key with `create_service_token`. It prints the key once; `--json` prints one JSON
@@ -448,6 +448,66 @@ Errors use one envelope (`error.code`, `message`, `details`, `request_id`, `doc_
 envelope ([spec section 5](docs/spec.md#5-rest-api-apiv1)). The full contract is
 [`docs/openapi.yaml`](docs/openapi.yaml), and [`docs/events.md`](docs/events.md) lists every
 webhook event.
+
+### Rating aggregates
+
+`GET /entities/ratings/aggregate` answers one rating summary for a whole namespace, for example a
+store whose products are its entities: filtered to one `entity_type`, or split by type with
+`group_by=entity_type`. This block writes three reviews in a fresh store (two products and one
+service), then reads the store's product rating and its split:
+
+```sh
+. ./.octoreview-dev.env
+NS="toko-$RANDOM$RANDOM"
+review() {  # ENTITY_TYPE EXTERNAL_ID RATING: one review in the store $NS
+  curl -sS -o /dev/null -X POST "$OCTOREVIEW_BASE_URL/api/v1/reviews" \
+    -H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
+    -H "X-Namespace-Type: store" -H "X-Namespace-ID: $NS" -H "Content-Type: application/json" \
+    -d "{\"application_id\": \"$OCTOREVIEW_APPLICATION_ID\", \"entity_type\": \"$1\",
+         \"external_id\": \"$2\", \"author_id\": \"buyer-$RANDOM\", \"rating\": $3}"
+}
+review product sku-1 5
+review product sku-2 4
+review service delivery 2
+aggregate() {  # QUERY: the store's aggregate
+  curl -sS "$OCTOREVIEW_BASE_URL/api/v1/entities/ratings/aggregate?application_id=$OCTOREVIEW_APPLICATION_ID&$1" \
+    -H "Authorization: Bearer $OCTOREVIEW_API_KEY" -H "X-Tenant-ID: $OCTOREVIEW_TENANT_ID" \
+    -H "X-Namespace-Type: store" -H "X-Namespace-ID: $NS"
+  echo
+}
+aggregate entity_type=product
+aggregate group_by=entity_type
+```
+
+The first read answers (formatted here; `namespace_id` is the generated `toko-...`):
+
+```json
+{"data": {"namespace_type": "store", "namespace_id": "toko-1234567890", "entity_type": "product",
+  "entity_count": 2, "rated_entity_count": 2, "rating_count": 2, "rating_average": 4.5,
+  "histogram": {"1": 0, "2": 0, "3": 0, "4": 1, "5": 1},
+  "histogram_percent": {"1": 0.0, "2": 0.0, "3": 0.0, "4": 50.0, "5": 50.0},
+  "verified_review_count": 0, "groups": null}}
+```
+
+The second answers the total over every type (`rating_count` 3, `rating_average` 3.67) with one
+item per type in `groups`, `product` (as above) and then `service` (`rating_count` 1,
+`rating_average` 2.0). [`scripts/quickstart.sh`](scripts/quickstart.sh) replays the block, and CI
+checks these numbers.
+
+- Each published review weighs the same, so `rating_average` is not the mean of the products'
+  averages. Inactive entities count, so delisting a product never raises a store's rating;
+  global entities (reviews written without namespace headers) never count.
+- Show `entity_type=product` on a storefront, labelled as an average product rating: it rolls up
+  item reviews, so it is not a seller rating (review a `merchant` entity for that). The
+  unfiltered total blends every type in the store.
+- Compute the share of 4-5 star reviews as `(histogram["4"] + histogram["5"]) / rating_count`,
+  rounded once, never by adding `histogram_percent` values. At zero reviews, show no average.
+- `entity_count` counts entities registered or reviewed in the store, not its catalog size.
+- Cache each answer for up to 60 seconds, keyed by the base URL, a fingerprint of the key,
+  tenant, application, namespace, `entity_type` and `group_by`; revalidate with `If-None-Match`
+  and reuse the stored body on 304. Never fetch it once per page view: its cost grows with the
+  store's entity count. The full rules are in
+  [spec section 5.1](docs/spec.md#51-entities).
 
 ## SDKs
 

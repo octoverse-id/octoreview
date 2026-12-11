@@ -83,6 +83,25 @@ def operation_parameters(document: dict, operation_id: str) -> tuple[list[str], 
     return required, optional
 
 
+NAMESPACE_HEADERS = ("X-Namespace-Type", "X-Namespace-ID")
+
+
+def requires_namespace(document: dict, operation_id: str) -> bool | None:
+    """True when the operation requires both namespace headers, False when neither; None when
+    only one is required (a contract mistake `check_surface` reports)."""
+
+    _method, path, operation = operations(document)[operation_id]
+    shared = document["paths"][path].get("parameters", [])
+    parameters = [_resolve(document, item) for item in [*shared, *operation.get("parameters", [])]]
+    required = {
+        parameter["name"]
+        for parameter in parameters
+        if parameter["in"] == "header" and parameter.get("required")
+    }
+    found = [name in required for name in NAMESPACE_HEADERS]
+    return found[0] if found[0] == found[1] else None
+
+
 def check_document(document: dict) -> list[str]:
     """Valid OpenAPI 3.1 (the validator also refuses duplicate operationIds), and every
     operation has an operationId: the SDK surface and the contract gates key on it."""
@@ -291,6 +310,19 @@ def check_surface(surface: dict, document: dict) -> list[str]:
             problems.append(
                 f"{operation_id}: keyed retry needs an optional idempotency_key parameter"
             )
+        # Headers are client settings, so the parameter lists skip them; the namespace is the
+        # one header an SDK must check before sending, so the surface carries it as a flag.
+        needs_namespace = requires_namespace(document, operation_id)
+        if needs_namespace is None:
+            problems.append(
+                f"{operation_id}: openapi.yaml requires one namespace header; require both or "
+                "neither"
+            )
+        elif bool(entry.get("requires_namespace", False)) != needs_namespace:
+            problems.append(
+                f"{operation_id}: requires_namespace must be {str(needs_namespace).lower()}, as "
+                "openapi.yaml's required X-Namespace-Type and X-Namespace-ID say"
+            )
 
     for helper in surface.get("helpers", []):
         name = helper.get("name")
@@ -327,13 +359,14 @@ def render_surface_md(surface: dict) -> str:
         "",
         "## Operations",
         "",
-        "| Operation | Go | PHP | JS | Retry | Required | Optional |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| Operation | Go | PHP | JS | Retry | Namespace | Required | Optional |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for entry in surface["operations"]:
         if entry.get("sdk") == "none":
-            lines.append(f"| `{entry['operation']}` | — | — | — | — | {entry['reason']} | |")
+            lines.append(f"| `{entry['operation']}` | — | — | — | — | — | {entry['reason']} | |")
             continue
+        namespace = "required" if entry.get("requires_namespace") else ""
         retry = entry["retry"]
         if entry.get("idempotency_key"):
             retry += f" (`{entry['idempotency_key']}`)"
@@ -341,7 +374,7 @@ def render_surface_md(surface: dict) -> str:
         optional = ", ".join(f"`{name}`" for name in entry["optional"])
         lines.append(
             f"| `{entry['operation']}` | `{entry['go']}` | `{entry['php']}` | `{entry['js']}` "
-            f"| {retry} | {required} | {optional} |"
+            f"| {retry} | {namespace} | {required} | {optional} |"
         )
     lines += [
         "",
