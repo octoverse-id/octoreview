@@ -42,6 +42,12 @@ release workflow; until the first release it records the invariants every releas
    `docker-smoke` on amd64), attests provenance and an SBOM per platform, verifies them, checks
    an anonymous pull and promotes the tags (`docs/versioning.md`). A failed run is re-run, never
    re-tagged: a version that is already published is re-promoted from its existing digest.
+   Once the tags are promoted, the `github-release` job creates the GitHub release: the
+   `docker pull` line, the digest and the promoted tags above the version's CHANGELOG section
+   (`scripts/release-notes.sh`). A `-rc.N` is a pre-release, and the release is marked Latest
+   only when `:latest` moved. It refuses to create a release when the CHANGELOG has no entries
+   for the version. A re-run leaves an existing release alone, so the release owner may edit the
+   notes afterwards, for example to add upgrade notes or highlights.
 5. For a final release, once the run is green, check the README's install steps from a machine
    without registry credentials: `docker pull ghcr.io/octoverse-id/octoreview:<version>` and
    `git clone --depth 1 --branch v<version> https://github.com/octoverse-id/octoreview.git`
@@ -99,8 +105,8 @@ for such a run (`docs/versioning.md`).
 
 Run the workflow by hand from `main` (Actions, "Publish image", `dry_run` on). It runs the whole
 release pipeline (multi-arch build, both smoke tests, attestation, verification, the tag
-calculation) but promotes only `:dryrun`. It skips the two checks that only a tag can satisfy:
-the release merge and the version stamps.
+calculation) but promotes only `:dryrun`. It skips the two checks that only a tag can satisfy,
+the release merge and the version stamps, and it creates no GitHub release.
 
 ## Every merge to main
 
