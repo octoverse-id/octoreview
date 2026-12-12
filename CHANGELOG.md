@@ -7,6 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `publish-image.yml` creates the GitHub release (#98). A new `github-release` job runs after a
+  release promotes its tags (never on a dry run), holds only `contents: write`, and publishes the
+  notes `scripts/release-notes.sh` prints: the `docker pull` line, the digest and the promoted
+  tags above the version's CHANGELOG section. A `-rc.N` is a pre-release. The release is marked
+  Latest only when `:latest` moved and the version is still the newest when the release is
+  created. A missing or empty CHANGELOG section fails the job, and a re-run leaves an existing
+  release alone. Until now the release page was written by hand, and
+  `v1.3.0` went out without one.
+
 ### Fixed
 
 - `docs/versioning.md`'s server/SDK compatibility table lists SDK `0.2.0` as released, with each

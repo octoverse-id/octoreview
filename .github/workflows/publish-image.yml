@@ -3,9 +3,10 @@ name: Publish image
 # Publishes the octoreview container image to GHCR (docs/release.md, docs/versioning.md).
 # Copied from octonomy's publish-image.yml (docs/architecture.md records the commit) and
 # adapted: release candidates (vX.Y.Z-rc.N) publish, the version is read from a PEP 440
-# pyproject.toml, the smoke test is scripts/docker-smoke.sh, and :edge also gets :sha-<commit>.
+# pyproject.toml, the smoke test is scripts/docker-smoke.sh, :edge also gets :sha-<commit>,
+# and a github-release job creates the GitHub release.
 #
-# Two jobs, deliberately not one:
+# Two publishing jobs, deliberately not one:
 #
 #   release  vX.Y.Z or vX.Y.Z-rc.N tag push, or a workflow_dispatch dry run. Multi-arch,
 #            smoke-tested on both architectures, provenance + SBOM attested, then promoted
@@ -18,6 +19,11 @@ name: Publish image
 # would also force the union of the permissions below onto every push to main, so
 # routine merges would run holding a token that can mint Sigstore identities for this
 # repository.
+#
+# A third job, github-release, runs after a release that promoted its real tags (never after
+# a dry run) and creates the GitHub release from scripts/release-notes.sh. It is separate for
+# the same reason: it needs `contents: write`, which nothing that builds, attests or promotes
+# should hold.
 
 on:
   push:
@@ -75,6 +81,12 @@ jobs:
       packages: write # can push any image to the org
       id-token: write # can mint Sigstore identities AS this repository
       attestations: write
+    # Read by github-release. `tags` is set only once the promotion succeeded.
+    outputs:
+      version: ${{ steps.params.outputs.version }}
+      dry_run: ${{ steps.params.outputs.dry_run }}
+      digest: ${{ steps.image.outputs.digest }}
+      tags: ${{ steps.promote.outputs.tags }}
     steps:
       - name: Reject a workflow_dispatch from an arbitrary ref
         # workflow_dispatch runs the workflow *from the selected ref* while this job
@@ -519,6 +531,7 @@ jobs:
         run: ./scripts/check-tag-unpublished.sh "$IMAGE" "$VERSION" "$DIGEST"
 
       - name: Promote the digest to its tags
+        id: promote
         env:
           VERSION: ${{ steps.params.outputs.version }}
           DRY_RUN: ${{ steps.params.outputs.dry_run }}
@@ -557,6 +570,7 @@ jobs:
             args+=(--tag "$IMAGE:$tag")
           done
           docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          echo "tags=${resolved[*]}" >>"$GITHUB_OUTPUT"
 
       - name: Assert the primary tag resolves to the digest we published
         # `imagetools create` writes each tag as its own registry operation. Without
@@ -573,6 +587,58 @@ jobs:
             exit 1
           fi
           echo "$IMAGE:$PRIMARY_TAG -> $DIGEST"
+
+  github-release:
+    # Runs only after a release that promoted its real tags: a tag push, or the
+    # workflow_dispatch recovery from a tag with dry_run off. A dry run, and the
+    # workflow_run deliveries that skip `release`, never create a release.
+    needs: release
+    if: needs.release.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the GitHub release, and nothing else
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Every release tag, for scripts/resolve-latest-tag.sh below.
+          fetch-depth: 0
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.release.outputs.version }}
+          DIGEST: ${{ needs.release.outputs.digest }}
+          TAGS: ${{ needs.release.outputs.tags }}
+        run: |
+          set -euo pipefail
+          ./scripts/release-notes.sh "$VERSION" "$DIGEST" "$TAGS" >"$RUNNER_TEMP/notes.md"
+          # A re-run finds the release it created and leaves it, including any notes the
+          # release owner added by hand since.
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "the GitHub release v$VERSION already exists; left unchanged"
+            exit 0
+          fi
+          flags=(--verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md")
+          # GitHub's Latest follows the image's :latest, so a patch on an older line does not
+          # take it from a newer release. TAGS says whether this release moved :latest, but it
+          # is fixed when the release job ran: re-run alone after a newer version shipped, this
+          # job must not hand Latest back to the older one. So the version must also still
+          # resolve to `latest` now, against the tags this checkout just fetched. Assigned
+          # first so `set -e` stops the job if the script fails.
+          current=$(./scripts/resolve-latest-tag.sh "$VERSION")
+          if [[ " $TAGS " == *" latest "* ]] && grep -qx latest <<<"$current"; then
+            flags+=(--latest)
+          else
+            flags+=(--latest=false)
+          fi
+          if [[ "$VERSION" == *-rc.* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "v$VERSION" "${flags[@]}"
 
   edge:
     # ------------------------------------------------------------------------------
