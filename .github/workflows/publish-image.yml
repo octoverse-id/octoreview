@@ -603,6 +603,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Every release tag, for scripts/resolve-latest-tag.sh below.
+          fetch-depth: 0
 
       - name: Create the GitHub release
         env:
@@ -621,9 +623,14 @@ jobs:
             exit 0
           fi
           flags=(--verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md")
-          # GitHub's Latest follows the image's :latest (scripts/resolve-latest-tag.sh), so a
-          # patch on an older line does not take it from a newer release.
-          if [[ " $TAGS " == *" latest "* ]]; then
+          # GitHub's Latest follows the image's :latest, so a patch on an older line does not
+          # take it from a newer release. TAGS says whether this release moved :latest, but it
+          # is fixed when the release job ran: re-run alone after a newer version shipped, this
+          # job must not hand Latest back to the older one. So the version must also still
+          # resolve to `latest` now, against the tags this checkout just fetched. Assigned
+          # first so `set -e` stops the job if the script fails.
+          current=$(./scripts/resolve-latest-tag.sh "$VERSION")
+          if [[ " $TAGS " == *" latest "* ]] && grep -qx latest <<<"$current"; then
             flags+=(--latest)
           else
             flags+=(--latest=false)

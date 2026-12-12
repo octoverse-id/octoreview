@@ -1407,8 +1407,10 @@ d17b) is report-only: it prints p50/p95 per endpoint against these budgets and n
 - **GitHub release.** After a release promotes its image tags (never on a dry run),
   `publish-image.yml`'s `github-release` job creates the GitHub release from
   `scripts/release-notes.sh`: the pull command, the digest, the promoted tags and the version's
-  CHANGELOG section. An rc is a pre-release, Latest follows the image's `latest`, and a missing
-  or empty CHANGELOG section fails the job. A re-run keeps an existing release and its notes.
+  CHANGELOG section. An rc is a pre-release. Latest follows the image's `latest`, re-checked
+  with `scripts/resolve-latest-tag.sh` when the release is created, so a re-run after a newer
+  version shipped never takes it back. A missing or empty CHANGELOG section fails the job, and a
+  re-run keeps an existing release and its notes.
 - **Release smoke.** Octoreview owns no cloud account and never holds an operator's credentials
   (owner decision, 2026-11-23). Before each tag, the upload flow runs against the S3 emulator in CI:
   `storage-emulators`, the `compose-quickstart` run on the `s3` profile, and each SDK's `s3`

@@ -44,10 +44,11 @@ release workflow; until the first release it records the invariants every releas
    re-tagged: a version that is already published is re-promoted from its existing digest.
    Once the tags are promoted, the `github-release` job creates the GitHub release: the
    `docker pull` line, the digest and the promoted tags above the version's CHANGELOG section
-   (`scripts/release-notes.sh`). A `-rc.N` is a pre-release, and the release is marked Latest
-   only when `:latest` moved. It refuses to create a release when the CHANGELOG has no entries
-   for the version. A re-run leaves an existing release alone, so the release owner may edit the
-   notes afterwards, for example to add upgrade notes or highlights.
+   (`scripts/release-notes.sh`). A `-rc.N` is a pre-release. The release is marked Latest only when
+   `:latest` moved and the version still resolves to `latest` when the release is created, so a
+   re-run after a newer version shipped never takes Latest back. It refuses to create a release when
+   the CHANGELOG has no entries for the version. A re-run leaves an existing release alone, so the
+   release owner may edit the notes afterwards, for example to add upgrade notes or highlights.
 5. For a final release, once the run is green, check the README's install steps from a machine
    without registry credentials: `docker pull ghcr.io/octoverse-id/octoreview:<version>` and
    `git clone --depth 1 --branch v<version> https://github.com/octoverse-id/octoreview.git`
