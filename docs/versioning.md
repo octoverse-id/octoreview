@@ -26,18 +26,19 @@ aliases.
 
 ## Server and SDK compatibility
 
-The Go (`github.com/octoverse-id/octoreview-go`), PHP (`octoverse-id/octoreview`) and JavaScript
+The Go (`github.com/octoverse-id/octoreview-go`), PHP (`octoverse-id/octoreview-php`) and JavaScript
 (`@octoverse-id/octoreview`) SDKs share one version line. Each SDK's `docs/versioning.md` records
 the server images its integration suite ran against.
 
 | SDK | Server | Notes |
 | --- | --- | --- |
 | `0.1.0` | `1.0.0` and later | its integration suites passed against `1.0.0-rc.3` through `1.2.0` ([go](https://github.com/octoverse-id/octoreview-go/blob/main/docs/versioning.md), [php](https://github.com/octoverse-id/octoreview-php/blob/main/docs/versioning.md), [js](https://github.com/octoverse-id/octoreview-js/blob/main/docs/versioning.md)) |
-| `0.2.0` (planned) | `1.3.0` and later for `ratings.aggregate` | the other methods keep working with `1.0.0` and later |
+| `0.2.0` | `1.3.0` and later for the namespace rating aggregate | Go `Ratings.Aggregate`, PHP `ratings()->aggregate`, JavaScript `ratings.aggregate`; the other methods keep working with `1.0.0` and later. Its integration suites ran against `1.3.0` |
 
-Before SDK `0.2.0`, call `GET /api/v1/entities/ratings/aggregate` (server `1.3.0` and later)
-through REST. A server older than `1.3.0` answers 404 for it; SDK `0.2.0` adds a hint naming the
-server version the method needs.
+SDK `0.2.0` is the first with the namespace rating aggregate
+(`GET /api/v1/entities/ratings/aggregate`, server `1.3.0` and later). With SDK `0.1.0`, call it
+through REST. A server older than `1.3.0` answers 404 for it, and SDK `0.2.0`'s error then names
+the server version the method needs.
 
 ## Rules
 

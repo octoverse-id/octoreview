@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `docs/versioning.md`'s server/SDK compatibility table lists SDK `0.2.0` as released, with each
+  SDK's aggregate method and the server image its integration suites ran against (`1.3.0`), and
+  names the PHP package `octoverse-id/octoreview-php` (it said `octoverse-id/octoreview`) (#96).
+
 ## [1.3.0] - 2026-12-11
 
 ### Added
