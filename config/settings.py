@@ -44,6 +44,24 @@ def env_list(name: str) -> list[str]:
     return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
 
 
+def env_origins(name: str) -> list[str]:
+    """Comma-separated `scheme://host[:port]` origins, as the browser sends them in `Origin`.
+
+    Django compares the whole origin, so `https://admin.example.com/` (a trailing slash) or a
+    path would never match and the console would keep answering 403: such a value fails boot.
+    """
+
+    origins = env_list(name)
+    for origin in origins:
+        scheme, sep, host = origin.partition("://")
+        if scheme not in {"http", "https"} or not sep or not host or set(host) & set("/?#"):
+            raise ImproperlyConfigured(
+                f"{name} takes comma-separated origins like https://admin.example.com; "
+                f"{origin!r} is not one: drop any path or trailing slash and keep the scheme."
+            )
+    return origins
+
+
 def require_secret(name: str, *, debug_default: str | None) -> str:
     """A secret that may fall back to a fixed development value only when DEBUG is on."""
 
@@ -63,6 +81,18 @@ def require_secret(name: str, *, debug_default: str | None) -> str:
 DEBUG = env_bool("DJANGO_DEBUG", False)
 SECRET_KEY = require_secret("DJANGO_SECRET_KEY", debug_default="local-dev-secret-key")
 ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS") or (["*"] if DEBUG else [])
+
+# Behind a proxy that terminates TLS (HTTPS at the edge, HTTP to gunicorn), Django sees
+# request.scheme "http", so CsrfViewMiddleware rejects the browser's https Origin and a valid
+# console login answers 403. Both settings serve the console only: the REST API is CSRF-exempt.
+# Ported from octonomy (docs/architecture.md). Off by default, because a client can send the
+# header too: trust it only when the proxy sets X-Forwarded-Proto and drops any client value.
+TRUST_FORWARDED_PROTO = env_bool("OCTOREVIEW_TRUST_FORWARDED_PROTO", False)
+if TRUST_FORWARDED_PROTO:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+# Origins the console's CSRF check accepts besides its own, for a proxy or CDN that shows the
+# browser another host than the one Django sees. ALLOWED_HOSTS still governs the Host header.
+CSRF_TRUSTED_ORIGINS = env_origins("DJANGO_CSRF_TRUSTED_ORIGINS")
 
 INSTALLED_APPS = [
     # Unfold precedes the admin so its templates win. BasicAppConfig, not unfold's default

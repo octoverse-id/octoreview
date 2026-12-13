@@ -20,6 +20,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The operator console can sign in behind a proxy that terminates TLS (#100). Django saw the
+  request as HTTP, so its CSRF check refused the browser's `https` origin and every login answered
+  403 "Origin checking failed", with no setting to fix it. Two opt-in settings, ported from
+  octonomy: `OCTOREVIEW_TRUST_FORWARDED_PROTO=true` takes the scheme from `X-Forwarded-Proto`
+  (only when the proxy sets it and drops any client value), and `DJANGO_CSRF_TRUSTED_ORIGINS`
+  lists extra origins the check accepts; an origin with a path, a trailing slash or no
+  `http`/`https` scheme fails boot. Both unset, nothing changes. The REST API was never affected.
 - `docs/versioning.md`'s server/SDK compatibility table lists SDK `0.2.0` as released, with each
   SDK's aggregate method and the server image its integration suites ran against (`1.3.0`), and
   names the PHP package `octoverse-id/octoreview-php` (it said `octoverse-id/octoreview`) (#96).

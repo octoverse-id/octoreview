@@ -136,6 +136,10 @@ like) are scrubbed from every message.
   hostname (for example `media.reviews.example.com`), so user-uploaded bytes never share an origin
   with anything that holds cookies. The responses already send `nosniff`, a sandbox CSP and
   `Cross-Origin-Resource-Policy`.
+- **The admin console over HTTPS.** If you turn the console on behind a proxy that terminates
+  TLS, set `OCTOREVIEW_TRUST_FORWARDED_PROTO=true` (the proxy setting `X-Forwarded-Proto`) or
+  `DJANGO_CSRF_TRUSTED_ORIGINS`, or its login answers 403 "CSRF verification failed"
+  ([`operations.md`](operations.md) "Admin console"). The API needs neither.
 - **Logs.** The two token paths carry bearer tokens in the URL. Redact
   `/api/v1/media-uploads/<token>` and `/api/v1/media-files/<token>` in proxy and CDN logs, as the
   server does in its own.

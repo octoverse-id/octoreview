@@ -325,7 +325,9 @@ Fill in `deploy/docker/.env`; each line is commented, and
   `author.erased`, whose outbox row is deleted after delivery; see
   [`docs/events.md`](docs/events.md)), configure the receiver before you accept writes.
 - **Admin console.** The file keeps it off (`OCTOREVIEW_ADMIN_ENABLED=false`); the console login
-  in the quickstart is for the development stack.
+  in the quickstart is for the development stack. To turn it on behind your TLS proxy, also set
+  `OCTOREVIEW_TRUST_FORWARDED_PROTO=true`, or its login fails the CSRF check
+  ([`docs/operations.md`](docs/operations.md) "Admin console").
 
 Start it. On a host that also runs the development stack, stop that first with `make down`,
 because both publish 127.0.0.1:8000.

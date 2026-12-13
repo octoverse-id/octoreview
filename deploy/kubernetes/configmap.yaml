@@ -22,6 +22,8 @@ data:
   OCTOREVIEW_OUTBOX_TRANSPORT: "webhook"
   OCTOREVIEW_WEBHOOK_URL: "https://hooks.example.com/octoreview"
   OCTOREVIEW_ADMIN_ENABLED: "false"
+  # With the console on, route /admin/ in the Ingress and set OCTOREVIEW_TRUST_FORWARDED_PROTO:
+  # "true": ingress-nginx sets X-Forwarded-Proto itself (docs/operations.md "Admin console").
   # The API reference at /api/docs/ (docs/spec.md section 5.4); "false" turns the pages off.
   OCTOREVIEW_API_DOCS_ENABLED: "true"
   # Swagger's "Try it out" stays off in production: service keys stay on the backend (spec 22).
