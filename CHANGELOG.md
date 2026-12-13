@@ -18,6 +18,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release alone. Until now the release page was written by hand, and
   `v1.3.0` went out without one.
 
+### Changed
+
+- The operator console's session and CSRF cookies are `Secure` with DEBUG off (#102), so a
+  browser never sends a superuser's session over plain HTTP; `check --deploy` no longer reports
+  `security.W012` or `security.W016`. `DJANGO_SESSION_COOKIE_SECURE` and
+  `DJANGO_CSRF_COOKIE_SECURE` override the default (`true` with DEBUG off, `false` with it on),
+  as in octonomy. **Upgrade note:** a console served over plain HTTP with DEBUG off, on a host
+  other than `localhost`, now answers 403 "CSRF verification failed" at login. Serve it over
+  HTTPS (a TLS proxy in front is enough), or set both variables to `false` to keep the old
+  behavior. `make run` and compose (DEBUG on) are unchanged, and the REST API sets no cookies.
+
 ### Fixed
 
 - The operator console can sign in behind a proxy that terminates TLS (#100). Django saw the

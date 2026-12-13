@@ -9,44 +9,20 @@ boots a fresh process; the login tests then apply the resulting values with `set
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
-import sys
-from pathlib import Path
-
 import pytest
-from django.test import Client
 
-BASE_DIR = Path(__file__).resolve().parent.parent.parent
+from tests.console.conftest import boot_settings, console_login, read_settings
 
 # What OCTOREVIEW_TRUST_FORWARDED_PROTO=true sets; test_the_flag_trusts_the_forwarded_scheme
 # holds settings.py to it.
 FORWARDED = ("HTTP_X_FORWARDED_PROTO", "https")
 HTTPS_ORIGIN = "https://testserver"
-OWNED = ("OCTOREVIEW_TRUST_FORWARDED_PROTO", "DJANGO_CSRF_TRUSTED_ORIGINS")
-
-
-def boot(**env: str) -> subprocess.CompletedProcess:
-    base = {key: value for key, value in os.environ.items() if key not in OWNED}
-    script = (
-        "import json, config.settings_pytest as s; "
-        "print(json.dumps([getattr(s, 'SECURE_PROXY_SSL_HEADER', None), s.CSRF_TRUSTED_ORIGINS]))"
-    )
-    return subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=BASE_DIR,
-        env={**base, **env},
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+NAMES = ("SECURE_PROXY_SSL_HEADER", "CSRF_TRUSTED_ORIGINS")
 
 
 def read(**env: str) -> list:
-    result = boot(**env)
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout.strip().splitlines()[-1])
+    values = read_settings(*NAMES, **env)
+    return [values[name] for name in NAMES]
 
 
 def test_both_are_off_by_default():
@@ -76,26 +52,10 @@ def test_trusted_origins_are_a_comma_separated_list():
     ],
 )
 def test_an_origin_that_could_never_match_fails_boot(origin):
-    result = boot(DJANGO_CSRF_TRUSTED_ORIGINS=f"https://ok.example.com,{origin}")
+    result = boot_settings(*NAMES, DJANGO_CSRF_TRUSTED_ORIGINS=f"https://ok.example.com,{origin}")
     assert result.returncode != 0
     assert "DJANGO_CSRF_TRUSTED_ORIGINS takes comma-separated origins" in result.stderr
     assert repr(origin) in result.stderr
-
-
-def login(**headers: str):
-    """A real login: the CSRF cookie from the login page, then the POST, with checks enforced."""
-
-    client = Client(enforce_csrf_checks=True)
-    client.get("/admin/login/")
-    form = {
-        "username": "root",
-        "password": "pw-root-123456",
-        "csrfmiddlewaretoken": client.cookies["csrftoken"].value,
-        "next": "/admin/",
-    }
-    # The browser always sends Host and the proxy passes it on. Without it Django builds the host
-    # from SERVER_NAME and SERVER_PORT, and a secure request on port 80 becomes testserver:80.
-    return client.post("/admin/login/", form, HTTP_HOST="testserver", **headers)
 
 
 def assert_signed_in(response):
@@ -108,26 +68,28 @@ def assert_csrf_refused(response):
     assert b"CSRF verification failed" in response.content
 
 
-def test_a_plain_http_login_is_unchanged(console, superuser):
-    assert_signed_in(login(HTTP_ORIGIN="http://testserver"))
+def test_a_plain_http_origin_passes_the_check(console, superuser):
+    # The CSRF check only. The test client sends Secure cookies over HTTP too; a browser would
+    # drop them with DEBUG off unless the console is on localhost (test_cookie_security.py).
+    assert_signed_in(console_login(HTTP_ORIGIN="http://testserver"))
 
 
 def test_an_https_login_through_the_proxy_is_refused_by_default(console, superuser):
     # The reported failure: "Origin checking failed - https://<host> does not match any
     # trusted origins."
-    assert_csrf_refused(login(HTTP_ORIGIN=HTTPS_ORIGIN, HTTP_X_FORWARDED_PROTO="https"))
+    assert_csrf_refused(console_login(HTTP_ORIGIN=HTTPS_ORIGIN, HTTP_X_FORWARDED_PROTO="https"))
 
 
 def test_trusting_the_forwarded_scheme_admits_it(console, superuser, settings):
     settings.SECURE_PROXY_SSL_HEADER = FORWARDED
-    assert_signed_in(login(HTTP_ORIGIN=HTTPS_ORIGIN, HTTP_X_FORWARDED_PROTO="https"))
+    assert_signed_in(console_login(HTTP_ORIGIN=HTTPS_ORIGIN, HTTP_X_FORWARDED_PROTO="https"))
 
 
 def test_the_flag_needs_the_proxy_to_send_the_header(console, superuser, settings):
     settings.SECURE_PROXY_SSL_HEADER = FORWARDED
-    assert_csrf_refused(login(HTTP_ORIGIN=HTTPS_ORIGIN))
+    assert_csrf_refused(console_login(HTTP_ORIGIN=HTTPS_ORIGIN))
 
 
 def test_a_trusted_origin_admits_it_without_the_header(console, superuser, settings):
     settings.CSRF_TRUSTED_ORIGINS = [HTTPS_ORIGIN]
-    assert_signed_in(login(HTTP_ORIGIN=HTTPS_ORIGIN))
+    assert_signed_in(console_login(HTTP_ORIGIN=HTTPS_ORIGIN))

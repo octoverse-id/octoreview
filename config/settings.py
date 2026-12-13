@@ -93,6 +93,14 @@ if TRUST_FORWARDED_PROTO:
 # Origins the console's CSRF check accepts besides its own, for a proxy or CDN that shows the
 # browser another host than the one Django sees. ALLOWED_HOSTS still governs the Host header.
 CSRF_TRUSTED_ORIGINS = env_origins("DJANGO_CSRF_TRUSTED_ORIGINS")
+# The console's session and CSRF cookies (the REST API sets none) are Secure unless DEBUG is on,
+# so a browser that reaches /admin/ over plain HTTP never sends a superuser's session in clear
+# text. Ported from octonomy (docs/architecture.md). Browsers drop a Secure cookie set over plain
+# HTTP, localhost aside, so a console served that way with DEBUG off sets both to false. Behind a
+# proxy that terminates TLS the browser sees HTTPS and keeps them: Django sets the flag whatever
+# the request's scheme, with or without OCTOREVIEW_TRUST_FORWARDED_PROTO.
+SESSION_COOKIE_SECURE = env_bool("DJANGO_SESSION_COOKIE_SECURE", not DEBUG)
+CSRF_COOKIE_SECURE = env_bool("DJANGO_CSRF_COOKIE_SECURE", not DEBUG)
 
 INSTALLED_APPS = [
     # Unfold precedes the admin so its templates win. BasicAppConfig, not unfold's default
