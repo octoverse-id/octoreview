@@ -20,6 +20,18 @@ def readme(image="1.0.0", branch="1.0.0") -> str:
     return text
 
 
+def security(line: str = "1.0", older: str | None = None) -> str:
+    """A SECURITY.md naming LINE as supported and `< OLDER` (LINE by default) as not."""
+
+    older = older or line
+    return (
+        "# Security Policy\n\n## Supported versions\n\n"
+        f"Security fixes go to the latest release line, `{line}.x`.\n\n"
+        "| Version | Supported |\n| ------- | --------- |\n"
+        f"| {line}.x   | yes |\n| < {older}   | no |\n"
+    )
+
+
 DEFAULT = object()
 
 
@@ -32,6 +44,7 @@ def tree(tmp_path):
         heading=True,
         final=None,
         readme_text=DEFAULT,
+        security_text=DEFAULT,
     ):
         (tmp_path / "docs").mkdir(exist_ok=True)
         (tmp_path / "config").mkdir(exist_ok=True)
@@ -54,6 +67,11 @@ def tree(tmp_path):
             readme_text = readme(version, version)
         if readme_text is not None:
             (tmp_path / "README.md").write_text(readme_text)
+        # By default SECURITY.md names the line of the release the README names.
+        if security_text is DEFAULT:
+            security_text = security(".".join((final or openapi).split(".")[:2]))
+        if security_text is not None:
+            (tmp_path / "SECURITY.md").write_text(security_text)
         return str(tmp_path)
 
     return build
@@ -109,6 +127,7 @@ def test_deploy_image_tags_must_name_the_version(run_script, tree, tag, passes):
 
 FINAL = {"pyproject": "1.0.0", "openapi": "1.0.0", "settings": "1.0.0"}
 CANDIDATE = {"pyproject": "1.0.1rc1", "openapi": "1.0.1-rc.1", "settings": "1.0.1-rc.1"}
+MINOR_CANDIDATE = {"pyproject": "1.1.0rc1", "openapi": "1.1.0-rc.1", "settings": "1.1.0-rc.1"}
 
 
 @pytest.mark.parametrize(
@@ -185,6 +204,68 @@ CANDIDATE = {"pyproject": "1.0.1rc1", "openapi": "1.0.1-rc.1", "settings": "1.0.
 )
 def test_readme_names_the_release(run_script, tree, case, stamps, readme_text, code, message):
     result = run_script("version-check.sh", tree(**stamps, readme_text=readme_text))
+    assert result.returncode == code, f"{case}: {result.output}"
+    assert message in result.output, f"{case}: {result.output}"
+    if code == 0:
+        assert "FAIL" not in result.stdout, f"{case}: {result.output}"
+
+
+@pytest.mark.parametrize(
+    ("case", "stamps", "security_text", "code", "message"),
+    [
+        ("final, line matches", FINAL, security("1.0"), 0, "version-check OK (1.0.0)"),
+        (
+            "final, stale line",
+            FINAL,
+            security("0.9"),
+            1,
+            "FAIL  SECURITY.md:5 names 0.9.x, not the 1.0 line",
+        ),
+        (
+            "final, stale older row",
+            FINAL,
+            security("1.0", older="0.9"),
+            1,
+            "FAIL  SECURITY.md:10 names < 0.9, not the 1.0 line",
+        ),
+        (
+            "final, no line",
+            FINAL,
+            "# Security Policy\n\nNo release has been published yet.\n",
+            1,
+            "FAIL  SECURITY.md does not name the supported 1.0.x line",
+        ),
+        ("final, no SECURITY.md", FINAL, None, 2, "version-check: could not read SECURITY.md"),
+        (
+            # 1.1.0-rc.1 keeps the README, and so the supported line, on the last final release.
+            "rc, line at the last final",
+            {**MINOR_CANDIDATE, "final": "1.0.0"},
+            security("1.0"),
+            0,
+            "version-check OK (1.1.0-rc.1)",
+        ),
+        (
+            "rc, line moved early",
+            {**MINOR_CANDIDATE, "final": "1.0.0"},
+            security("1.1"),
+            1,
+            "names 1.1.x, not the 1.0 line",
+        ),
+        (
+            "rc, no final release yet",
+            CANDIDATE,
+            None,
+            0,
+            "NOTE  README.md not checked: CHANGELOG.md has no final release yet",
+        ),
+    ],
+)
+def test_security_names_the_supported_line(
+    run_script, tree, case, stamps, security_text, code, message
+):
+    readme_text = readme(stamps.get("final", "1.0.0"), stamps.get("final", "1.0.0"))
+    root = tree(**stamps, readme_text=readme_text, security_text=security_text)
+    result = run_script("version-check.sh", root)
     assert result.returncode == code, f"{case}: {result.output}"
     assert message in result.output, f"{case}: {result.output}"
     if code == 0:

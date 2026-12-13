@@ -2,8 +2,13 @@
 
 ## Supported versions
 
-No release has been published yet. Once one is, security fixes go to the latest release line,
-and this table names it.
+Security fixes go to the latest release line, `1.4.x`, as patch releases. Older lines get none:
+upgrade to the latest release to receive them.
+
+| Version | Supported |
+| ------- | --------- |
+| 1.4.x   | ✅        |
+| < 1.4   | ❌        |
 
 ## Reporting a vulnerability
 
