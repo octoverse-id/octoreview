@@ -3,16 +3,61 @@
 from __future__ import annotations
 
 import contextlib
+import json
+import os
+import subprocess
+import sys
 import uuid
+from pathlib import Path
 
 import pytest
-from django.test import override_settings
+from django.test import Client, override_settings
 from django.utils import timezone
 
 from octoreview.entities.models import Entity
 from octoreview.media.models import MediaStatus, ModerationStatus, ReviewMedia, StorageLocation
 from octoreview.reviews.models import Review, ReviewStatus
 from tests.conftest import reload_urlconf
+
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+# The variables behind the console's settings at import time. boot_settings drops them from the
+# ambient environment, so only a test's own values reach the fresh process.
+CONSOLE_ENV = (
+    "DJANGO_DEBUG",
+    "OCTOREVIEW_TRUST_FORWARDED_PROTO",
+    "DJANGO_CSRF_TRUSTED_ORIGINS",
+    "DJANGO_SESSION_COOKIE_SECURE",
+    "DJANGO_CSRF_COOKIE_SECURE",
+)
+
+
+def boot_settings(*names: str, **env: str) -> subprocess.CompletedProcess:
+    """Import the test settings in a fresh process and print the named settings as JSON.
+
+    Settings are read once, at import, so `override_settings` cannot test how the environment
+    maps onto them. A setting the module leaves unset prints as null; tuples print as lists.
+    """
+
+    base = {key: value for key, value in os.environ.items() if key not in CONSOLE_ENV}
+    script = (
+        "import json, config.settings_pytest as s; "
+        f"print(json.dumps({{name: getattr(s, name, None) for name in {list(names)!r}}}))"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=BASE_DIR,
+        env={**base, **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def read_settings(*names: str, **env: str) -> dict:
+    result = boot_settings(*names, **env)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
 
 
 @contextlib.contextmanager
@@ -47,6 +92,22 @@ def staff_user(django_user_model):
     return django_user_model.objects.create_user(
         username="staffer", email="staff@example.com", password="pw-staff-123456", is_staff=True
     )
+
+
+def console_login(**headers: str):
+    """A real login as `superuser`: the login page's CSRF cookie, then the POST, checks enforced."""
+
+    client = Client(enforce_csrf_checks=True)
+    client.get("/admin/login/")
+    form = {
+        "username": "root",
+        "password": "pw-root-123456",
+        "csrfmiddlewaretoken": client.cookies["csrftoken"].value,
+        "next": "/admin/",
+    }
+    # The browser always sends Host and the proxy passes it on. Without it Django builds the host
+    # from SERVER_NAME and SERVER_PORT, and a secure request on port 80 becomes testserver:80.
+    return client.post("/admin/login/", form, HTTP_HOST="testserver", **headers)
 
 
 @pytest.fixture

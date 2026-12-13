@@ -171,6 +171,15 @@ surface.
 - **In production.** Serve it over HTTPS to trusted operators only (a VPN or an IP allowlist on
   `/admin/`). `manage.py check --deploy` warns (`octoreview.W001`) while it is on with DEBUG off.
   Its static files are collected into the image and served by the app.
+- **Secure cookies.** With DEBUG off, the session and CSRF cookies are `Secure`, so a browser
+  never sends a superuser's session over plain HTTP. A browser also drops a `Secure` cookie the
+  server sets over plain HTTP, except on `localhost` in Chrome and Firefox (Safari may drop it
+  there too): a console reached as `http://10.0.0.5:8000/admin/` answers 403 "CSRF verification
+  failed" (the log says "CSRF cookie not set"). Serve it over HTTPS, reach it as `localhost` (an
+  SSH tunnel to the single-host stack's `127.0.0.1:8000`), or set
+  `DJANGO_SESSION_COOKIE_SECURE=false` and `DJANGO_CSRF_COOKIE_SECURE=false` to send them in
+  clear text. Behind a proxy that terminates TLS the browser sees HTTPS and keeps the cookies;
+  that needs neither setting. With DEBUG on (`make run`, compose) both default to off.
 - **Behind a proxy that terminates TLS.** The browser signs in over HTTPS, the app receives HTTP,
   and Django's CSRF check refuses the login: 403 "CSRF verification failed", with "Origin checking
   failed - https://<host> does not match any trusted origins" in the log. Two ways out, both for
