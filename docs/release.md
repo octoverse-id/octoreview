@@ -17,6 +17,9 @@ release workflow; until the first release it records the invariants every releas
   - for a release candidate, `README.md` keeps naming the last final release (the newest final
     `## [X.Y.Z]` CHANGELOG heading), so `main` points operators at a stable image while
     `deploy/` carries the candidate. Before the first final release the README is not checked.
+- It also covers the supported line in `SECURITY.md`: its `X.Y.x` and `< X.Y` name the line of
+  the release the README names. A minor or major release PR moves them (`1.4.x` to `1.5.x`); a
+  patch release and a release candidate leave them alone.
 - The tag `v<version>` is created on the merge commit of that PR after its CI is green.
 - Release tags never move: the `release tags: never move` ruleset rejects re-pointing or
   force-pushing a `v*` tag, admins included. Only repo admins can delete a wrong tag

@@ -206,7 +206,7 @@ llms-check: ## Fail when llms.txt or README.md links a missing local path (and p
 actionlint: ## Lint GitHub Actions workflows (needs actionlint on PATH)
 	@actionlint -color
 
-version-check: ## Fail unless pyproject, openapi.yaml, settings, CHANGELOG, deploy/ and README image tags agree
+version-check: ## Fail unless pyproject, openapi.yaml, settings, CHANGELOG, deploy/, README image tags and SECURITY.md's line agree
 	@./scripts/version-check.sh
 
 placeholder-check: ## Fail while any bootstrap CI placeholder job remains

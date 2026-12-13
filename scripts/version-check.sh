@@ -11,6 +11,8 @@
 #                    a final release names itself; a release candidate names the newest final
 #                    "## [X.Y.Z]" heading in CHANGELOG.md, so main keeps pointing operators at the
 #                    last stable release (skipped, with a note, before the first final release)
+#   SECURITY.md      the supported line: the X.Y of the release the README names, as "X.Y.x" and
+#                    "< X.Y"; a patch release leaves it alone, a minor or major release moves it
 #
 # Usage: scripts/version-check.sh [REPO_DIR]   Exit codes: 0 agree | 1 disagree | 2 unreadable
 set -euo pipefail
@@ -52,6 +54,17 @@ stale_refs() {
 }
 report() { [ -z "$1" ] || { printf '%s\n' "$1"; status=1; }; }
 
+# stale_line LINE: a FAIL line for every "N.N.x" or "< N.N" in SECURITY.md that is not LINE.
+stale_line() {
+  local line=$1 number ref
+  while IFS=: read -r number ref; do
+    case $ref in
+      "$line.x" | "< $line") ;;
+      *) echo "FAIL  SECURITY.md:$number names $ref, not the $line line" ;;
+    esac
+  done < <(grep -noE '[0-9]+\.[0-9]+\.x|< [0-9]+\.[0-9]+' SECURITY.md)
+}
+
 [ -d deploy ] && report "$(stale_refs deploy/ "$semver" deploy | sort -u)"
 
 if [ "${semver#*-}" = "$semver" ]; then
@@ -75,6 +88,11 @@ if [ -n "$readme" ]; then
       report "FAIL  README.md has no --branch v$semver clone"
     fi
   fi
+  # The supported line follows the README: a release candidate does not move it.
+  [ -r SECURITY.md ] || { echo "version-check: could not read SECURITY.md" >&2; exit 2; }
+  line=${readme%.*}
+  report "$(stale_line "$line")"
+  grep -qF "$line.x" SECURITY.md || report "FAIL  SECURITY.md does not name the supported $line.x line"
 fi
 [ "$status" = 0 ] && echo "version-check OK ($semver)"
 exit "$status"

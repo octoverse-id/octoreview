@@ -7,6 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `SECURITY.md` names the supported line, `1.4.x`, which gets security fixes as patch releases
+  (#106). It still said no release had been published. `make version-check` now fails unless
+  its `X.Y.x` and `< X.Y` name the line of the release the README names, so a minor or major
+  release PR moves it (`docs/release.md`).
+
 ## [1.4.0] - 2026-12-13
 
 ### Added
