@@ -171,6 +171,22 @@ surface.
 - **In production.** Serve it over HTTPS to trusted operators only (a VPN or an IP allowlist on
   `/admin/`). `manage.py check --deploy` warns (`octoreview.W001`) while it is on with DEBUG off.
   Its static files are collected into the image and served by the app.
+- **Behind a proxy that terminates TLS.** The browser signs in over HTTPS, the app receives HTTP,
+  and Django's CSRF check refuses the login: 403 "CSRF verification failed", with "Origin checking
+  failed - https://<host> does not match any trusted origins" in the log. Two ways out, both for
+  the console only (the REST API takes no cookies and is CSRF-exempt):
+  - `OCTOREVIEW_TRUST_FORWARDED_PROTO=true` makes Django take the scheme from
+    `X-Forwarded-Proto`. Set it only when the proxy sets that header and drops any value the
+    client sent, and nothing but the proxy reaches the app: otherwise a client can mark a plain
+    HTTP request secure. nginx: `proxy_set_header X-Forwarded-Proto $scheme;` (ingress-nginx
+    does this by default).
+  - `DJANGO_CSRF_TRUSTED_ORIGINS=https://reviews.example.com` accepts that origin as it is, for a
+    proxy that cannot set the header or a CDN that shows the browser another host. List the
+    scheme and host only: a path or a trailing slash fails boot, since it would never match.
+
+  With the flag, the proxy must also pass the browser's `Host` on, since Django compares the
+  origin with `https://<Host>`; a proxy that rewrites `Host` needs `DJANGO_CSRF_TRUSTED_ORIGINS`
+  instead.
 
 #### Development controls
 

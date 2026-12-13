@@ -1123,6 +1123,8 @@ resource keeps the resource message.
   queue view, and its marked tab, needs each queue filter once with the queue's value: a repeated
   key filters on any of its values. The site admits active superusers only, and `check --deploy` warns (`octoreview.W001`)
   when it is on with DEBUG off. Its home page links to the docs pages (5.4) while they are on.
+  Behind a proxy that terminates TLS, its login needs `OCTOREVIEW_TRUST_FORWARDED_PROTO` or
+  `DJANGO_CSRF_TRUSTED_ORIGINS` (15); otherwise Django's CSRF check refuses the `https` origin.
   [`operations.md`](operations.md) covers enabling it.
 - **Development controls.** For a local stack only: while the console is mounted,
   `OCTOREVIEW_ADMIN_DEV_CRUD` is on and DEBUG is on (all three read per request), the console also
@@ -1221,6 +1223,8 @@ in the same database, migrating first: with `DJANGO_SUPERUSER_PASSWORD` set it r
 | `OCTOREVIEW_OUTBOX_TRANSPORT` | `logging` | `logging` \| `webhook` |
 | `OCTOREVIEW_WEBHOOK_URL`, `OCTOREVIEW_WEBHOOK_SECRET` | required for `webhook` | |
 | `OCTOREVIEW_ADMIN_ENABLED` | false in the image; true for `make run` and in compose | |
+| `OCTOREVIEW_TRUST_FORWARDED_PROTO` | `false` | when `true`, Django takes the scheme from `X-Forwarded-Proto` (`SECURE_PROXY_SSL_HEADER`), so the console's CSRF check accepts an `https` login behind a proxy that terminates TLS; set it only when that proxy sets the header and drops any client value |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | empty | comma-separated origins (`https://admin.example.com`) the console's CSRF check also accepts, for a proxy or CDN that shows the browser another host; a value with a path, a trailing slash or no `http`/`https` scheme fails boot |
 | `OCTOREVIEW_ADMIN_DEV_CRUD` | `false`; `true` for `make run` and in compose | the console's development controls (13), only while the console is on and DEBUG is on; `check --deploy` warns (`octoreview.W003`) when it is on with DEBUG off |
 | `OCTOREVIEW_API_DOCS_ENABLED` | `true` | when `false`, the schema and docs routes (5.4) do not exist (the JSON 404, with DEBUG off); `manage.py check` fails with `octoreview.E001` while it is on and `docs/openapi.yaml` is missing (the image runs that check before every command, so the migrate Job and the CronJobs stop too) |
 | `OCTOREVIEW_API_DOCS_TRY_IT_OUT` | `false`; `true` for `make run` and in compose | when `true`, Swagger can send requests; `check --deploy` warns (`octoreview.W002`) when it and the docs are on with DEBUG off |
