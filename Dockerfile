@@ -5,7 +5,7 @@
 # The base image is pinned by digest on a literal `FROM`, and both real stages descend from this
 # `base` stage, so the pin lives in one place. Keep it out of an ARG: Dependabot's docker
 # ecosystem does not resolve `FROM ${VAR}` and would never bump it (octonomy #132).
-FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS base
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS base
 
 # --- Builder -----------------------------------------------------------------------------------
 # Install only the locked runtime dependencies, plus every storage extra (spec section 7.1: the
