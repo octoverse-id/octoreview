@@ -403,7 +403,7 @@ REST_FRAMEWORK = {
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "Octoreview API",
-    "VERSION": "1.4.0",
+    "VERSION": "1.4.1",
     "SERVE_INCLUDE_SCHEMA": False,
     # The docs pages (docs/spec.md section 5.4) load their bundles from this deployment.
     "SWAGGER_UI_DIST": "SIDECAR",
