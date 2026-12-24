@@ -12,7 +12,7 @@ from rest_framework import serializers, status
 from rest_framework.decorators import api_view
 
 from octoreview.core.audit_context import AuditContext
-from octoreview.core.auth import has_permission, require_scopes
+from octoreview.core.auth import require_scopes
 from octoreview.core.errors import DomainError, json_error
 from octoreview.core.media_types import ALL_CONTENT_TYPES, KINDS
 from octoreview.core.pagination import OctoreviewLimitOffsetPagination
@@ -25,7 +25,8 @@ from octoreview.reviews import selectors as review_selectors
 
 UPLOAD_CHUNK = 1024 * 1024
 INT32_MAX = 2**31 - 1
-_RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
+# 19 digits cover any file size; int() refuses thousands of them with a ValueError.
+_RANGE = re.compile(r"^bytes=(\d{0,19})-(\d{0,19})$")
 
 
 def _validated(serializer_class, data):
@@ -77,7 +78,7 @@ def _caller_audience(request, review, media):
     return media_selectors.audience_for(
         media,
         review,
-        moderator=has_permission(request, "reviews:moderate"),
+        moderator=review_selectors.can_moderate(request, review),
         author_path=review_selectors.is_author_path_for(request, review),
     )
 
