@@ -388,7 +388,9 @@ selected keys" retires it
 
 The service key stays on your backend. Your backend sets `author_id` from its own signed-in user
 ([spec section 1](docs/spec.md#1-scoping-and-identity)), and only the signed upload URL from a
-media intent goes to the browser.
+media intent goes to the browser. Strip location data from photos before you upload them: octoreview
+serves the bytes it received, GPS position included
+([`docs/storage.md`](docs/storage.md#read-urls)).
 
 ## API examples
 

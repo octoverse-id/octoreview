@@ -10,6 +10,8 @@ from octoreview.core.models import SCOPE_ID_PATTERN
 ENTITY_TYPE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,99}$")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 _TEXT_FORBIDDEN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# What a JSON column cannot hold: PostgreSQL's jsonb refuses NUL and unpaired surrogates.
+_JSON_FORBIDDEN = re.compile(r"[\x00\ud800-\udfff]")
 
 JSON_MAX_BYTES = 16 * 1024
 JSON_MAX_DEPTH = 5
@@ -55,12 +57,21 @@ def plain_text_error(value: str) -> str | None:
     return None
 
 
-def _depth(value, level: int = 1) -> int:
+def _too_deep(value, levels: int = JSON_MAX_DEPTH) -> bool:
+    """Whether objects and lists nest past `levels`; stops there, so it cannot exhaust the stack."""
+
+    if not isinstance(value, dict | list):
+        return False
+    items = value.values() if isinstance(value, dict) else value
+    return levels == 0 or any(_too_deep(item, levels - 1) for item in items)
+
+
+def _has_forbidden_text(value) -> bool:
+    if isinstance(value, str):
+        return bool(_JSON_FORBIDDEN.search(value))
     if isinstance(value, dict):
-        return max((_depth(item, level + 1) for item in value.values()), default=level)
-    if isinstance(value, list):
-        return max((_depth(item, level + 1) for item in value), default=level)
-    return level - 1 if level > 1 else level
+        return any(_has_forbidden_text(part) for item in value.items() for part in item)
+    return isinstance(value, list) and any(_has_forbidden_text(item) for item in value)
 
 
 def json_object_error(value) -> str | None:
@@ -68,8 +79,11 @@ def json_object_error(value) -> str | None:
 
     if not isinstance(value, dict):
         return "Must be a JSON object."
+    # First: the two checks below recurse, and only a shallow value is safe to walk.
+    if _too_deep(value):
+        return f"Must be at most {JSON_MAX_DEPTH} levels deep."
+    if _has_forbidden_text(value):
+        return "NUL characters and unpaired surrogates are not allowed."
     if len(json.dumps(value, separators=(",", ":")).encode("utf-8")) > JSON_MAX_BYTES:
         return f"Must be at most {JSON_MAX_BYTES} bytes when encoded."
-    if _depth(value) > JSON_MAX_DEPTH:
-        return f"Must be at most {JSON_MAX_DEPTH} levels deep."
     return None
