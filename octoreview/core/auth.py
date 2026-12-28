@@ -139,10 +139,20 @@ def canonical_application_id(request, view) -> str | None:
     return application_id
 
 
-def has_permission(request, scope: str, *, application_id: str | None = None) -> bool:
+def has_permission(
+    request,
+    scope: str,
+    *,
+    application_id: str | None = None,
+    scope_context: ScopeContext | None = None,
+) -> bool:
     """Whether the authenticated caller holds `scope` for this request's tenant, application
     and namespace. Used for secondary permissions such as `reviews:attest` (docs/spec.md
-    section 2): the same predicate, never a bare scope-name check."""
+    section 2): the same predicate, never a bare scope-name check.
+
+    Pass a row's own `application_id` and `scope_context` to judge that row: with
+    `include_global=true` a namespaced request also returns global rows, which the answer for
+    the request's namespace says nothing about."""
 
     client = getattr(request, "service_client", None)
     tenant_id = getattr(request, "tenant_id", None)
@@ -150,7 +160,8 @@ def has_permission(request, scope: str, *, application_id: str | None = None) ->
         return False
     if application_id is None:
         application_id = getattr(request, "application_id", None)
-    scope_context = getattr(request, "scope_context", GLOBAL_SCOPE)
+    if scope_context is None:
+        scope_context = getattr(request, "scope_context", GLOBAL_SCOPE)
     return any(
         grant_authorizes(
             grant,

@@ -72,6 +72,17 @@ def not_granted_message(reason: str, request, view) -> str:
     return f"Send application_id {where} and resend with the same key: {why}."
 
 
+def refuse_nul_in_query(request) -> None:
+    """No stored text holds NUL, and PostgreSQL refuses it as a parameter: a filter carrying one
+    is the caller's mistake, not a server error."""
+
+    names = [name for name, values in request.query_params.lists() if "\x00" in "".join(values)]
+    if names:
+        raise DomainError(
+            details={"fields": {name: ["NUL characters are not allowed."] for name in names}}
+        )
+
+
 class BearerTokenPermission(BasePermission):
     """Authenticates the service key and authorizes the view's declared scope."""
 
@@ -114,6 +125,7 @@ class BearerTokenPermission(BasePermission):
 
         if getattr(view, "requires_namespace", False):
             require_namespace(request)
+        refuse_nul_in_query(request)
         scope_context = scope_from_headers(request)
         request.scope_context = scope_context
         is_read = is_read_request(request, view)

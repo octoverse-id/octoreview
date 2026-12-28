@@ -29,7 +29,9 @@ Every error response uses one envelope (spec section 11):
 
 **Meaning:** The request body, query or a required header failed validation.
 
-**Details:** `fields`: an object mapping each field (or header) name to a list of messages.
+**Details:** `fields`: an object mapping each field (or header) name to a list of messages. `body`
+names the body as a whole: it is not a JSON object, it is nested too deeply, a string holds an
+unpaired surrogate, or it is over the size limit.
 
 **Fix:** Correct the listed fields and send the request again.
 

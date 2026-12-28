@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import uuid
+
 from django.db.models import Q
 
 from octoreview.core.auth import authorized_application_ids, has_permission, request_include_global
 from octoreview.core.errors import DomainError, NotFoundError, PermissionDeniedError
-from octoreview.core.namespaces import GLOBAL_SCOPE
+from octoreview.core.namespaces import GLOBAL_SCOPE, ScopeContext
 from octoreview.reviews.models import Review, ReviewStatus
 
 SORTS = {
@@ -14,6 +16,7 @@ SORTS = {
     "rating": ("-rating", "-created_at", "id"),
 }
 TRUE, FALSE = {"true", "1"}, {"false", "0"}
+MODERATE = "reviews:moderate"
 
 
 def scoped_reviews(request, *, for_write: bool = False):
@@ -42,6 +45,18 @@ def get_review(request, review_id, *, for_write: bool = False) -> Review:
     if review is None:
         raise NotFoundError()
     return review
+
+
+def can_moderate(request, review: Review) -> bool:
+    """Whether the caller moderates this review: judged by the review's own application and
+    namespace, never by the request's (docs/spec.md section 2)."""
+
+    return has_permission(
+        request,
+        MODERATE,
+        application_id=review.application_id,
+        scope_context=ScopeContext(review.namespace_type, review.namespace_id),
+    )
 
 
 def _bool_param(request, name: str) -> bool | None:
@@ -76,32 +91,41 @@ MEDIA_MODERATION_STATUSES = ("none", "pending", "approved", "rejected")
 
 def list_reviews(request):
     """The list rules: published by default; other statuses need reviews:moderate, except the
-    author path (`author_id` + `include_unpublished=true`)."""
+    author path (`author_id` + `include_unpublished=true`), which reaches every status but
+    `removed`."""
 
     queryset = scoped_reviews(request)
     params = request.query_params
-    moderator = has_permission(request, "reviews:moderate")
     author_path = is_author_path(request)
     status = params.get("status")
     gated = [name for name in ("has_pending_revision", "media_moderation_status") if name in params]
-    if (status and status != ReviewStatus.PUBLISHED and not author_path) or gated:
-        if not moderator:
+    unpublished = bool(status) and status != ReviewStatus.PUBLISHED
+    if gated or status == ReviewStatus.REMOVED or (unpublished and not author_path):
+        if not has_permission(request, MODERATE):
             raise PermissionDeniedError(
                 "Listing unpublished reviews or the moderation queue needs reviews:moderate; "
-                "authors see their own reviews with author_id and include_unpublished=true.",
-                {"reason": "scope_missing", "required_scope": "reviews:moderate"},
+                "authors see their own reviews, except removed ones, with author_id and "
+                "include_unpublished=true.",
+                {"reason": "scope_missing", "required_scope": MODERATE},
             )
+        # A moderator of one namespace is not one of the global rows include_global=true adds.
+        if not has_permission(request, MODERATE, scope_context=GLOBAL_SCOPE):
+            queryset = queryset.filter(namespace_type__isnull=False)
     if status:
         if status not in ReviewStatus.values:
             raise DomainError(details={"fields": {"status": ["Unknown status."]}})
         queryset = queryset.filter(status=status)
     elif author_path:
         queryset = queryset.exclude(status=ReviewStatus.REMOVED)
-    elif not (moderator and gated):
+    elif not gated:
         queryset = queryset.filter(status=ReviewStatus.PUBLISHED)
 
     if params.get("entity_id"):
-        queryset = queryset.filter(entity_id=params["entity_id"])
+        try:
+            entity_id = uuid.UUID(params["entity_id"])
+        except ValueError:
+            raise DomainError(details={"fields": {"entity_id": ["Must be a UUID."]}}) from None
+        queryset = queryset.filter(entity_id=entity_id)
     if params.get("entity_type") and params.get("external_id"):
         queryset = queryset.filter(
             entity__entity_type=params["entity_type"], entity__external_id=params["external_id"]

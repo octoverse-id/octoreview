@@ -39,6 +39,20 @@ def test_an_inactive_superuser_cannot_enter(console, client, django_user_model):
     assert client.get("/admin/").status_code == 302
 
 
+@pytest.mark.parametrize("password", ["1", "password123", "8401739562", "operator-two"])
+def test_a_weak_console_password_is_refused(console, root_client, django_user_model, password):
+    form = {"username": "operator-two", "password1": password, "password2": password}
+    form |= {"usable_password": "true"}
+
+    response = root_client.post("/admin/auth/user/add/", form)
+
+    assert response.status_code == 200  # the form again, with its errors
+    assert not django_user_model.objects.filter(username="operator-two").exists()
+
+    strong = form | {"password1": "tall-cranes-7-wade", "password2": "tall-cranes-7-wade"}
+    assert root_client.post("/admin/auth/user/add/", strong).status_code == 302
+
+
 def test_a_superuser_sees_every_registered_model(console, root_client):
     page = root_client.get("/admin/").content.decode()
     for path in (

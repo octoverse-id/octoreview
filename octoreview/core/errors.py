@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from django.conf import settings
+from django.core.exceptions import RequestDataTooBig
 from django.http import Http404, JsonResponse
 from django.urls import Resolver404
 from rest_framework import exceptions, status
@@ -284,6 +285,15 @@ def exception_handler(exc, context):
             "validation_error",
             "The request body is not valid JSON; send a JSON object.",
             {"fields": {"body": [str(exc.detail)]}},
+            request,
+            status.HTTP_400_BAD_REQUEST,
+        )
+    if isinstance(exc, RequestDataTooBig):
+        limit = settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+        return error_response(
+            "validation_error",
+            f"The request body is over {limit} bytes; send a smaller one.",
+            {"fields": {"body": [f"Must be at most {limit} bytes."]}},
             request,
             status.HTTP_400_BAD_REQUEST,
         )

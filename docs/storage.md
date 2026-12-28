@@ -164,6 +164,10 @@ The role that runs octoreview signs every URL, so it needs the permissions the U
   - hidden or rejected media stay reachable by URL until they are deleted, and a CDN keeps them
     until purge or TTL; purge after an erasure, or keep the CDN TTL short;
   - keys contain the tenant and application ids.
+- **Location data stays in the file.** Octoreview serves the bytes it received, so a phone photo or
+  video keeps its embedded metadata, the GPS position included, and anyone who can open the public
+  URL can read it. Strip it before the upload: in the browser, draw the photo to a canvas and upload
+  the `toBlob()` result; on a backend, re-encode it or run `exiftool -all=`.
 - Recommend MP4 with H.264 video and AAC audio to uploaders. HEVC, the iPhone default (often
   `video/quicktime`), may not play in Chrome or Firefox; octoreview does not sniff codecs (TODOS
   PRD-8).

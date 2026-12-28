@@ -1093,7 +1093,9 @@ components:
     IncludeGlobal:
       name: include_global
       in: query
-      description: On a namespaced read, also return global rows the grant covers.
+      description: |
+        On a namespaced read, also return global rows the grant covers. A list that needs
+        `reviews:moderate` returns only the global rows that scope covers too.
       schema: { type: string, enum: ["true", "false"] }
     AuthorId:
       name: author_id

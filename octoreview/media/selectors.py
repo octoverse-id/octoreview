@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from django.conf import settings
@@ -146,8 +147,10 @@ def media_representation(media: ReviewMedia, review: Review, *, audience, now=No
     }
 
 
-def embedded_media(reviews, *, moderator: bool, author_path: bool) -> dict:
+def embedded_media(reviews, *, moderates: Callable[[Review], bool], author_path: bool) -> dict:
     """Ready media per review for list and detail responses, capped per review.
+
+    `moderates` answers per review: one page can mix a namespace's rows with global ones.
 
     One query for the whole page; the cap keeps signing work bounded (docs/spec.md 5.2).
     """
@@ -164,6 +167,7 @@ def embedded_media(reviews, *, moderator: bool, author_path: bool) -> dict:
     result = {}
     for review in reviews:
         rows = by_review.get(review.id, [])
+        moderator = moderates(review)
         result[review.id] = {
             "media": [
                 media_representation(

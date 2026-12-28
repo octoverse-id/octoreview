@@ -8,7 +8,7 @@ from rest_framework.decorators import api_view
 
 from octoreview.core import etags
 from octoreview.core.audit_context import AuditContext
-from octoreview.core.auth import has_permission, require_permission, require_scopes
+from octoreview.core.auth import require_permission, require_scopes
 from octoreview.core.errors import DomainError, NotFoundError
 from octoreview.core.pagination import OctoreviewLimitOffsetPagination
 from octoreview.core.responses import data_response
@@ -138,7 +138,9 @@ def _represent_page(request, reviews, *, author_path: bool | None = None) -> lis
         # A list on the author path is already filtered to that author's reviews.
         author_path = selectors.is_author_path(request)
     embedded = media_selectors.embedded_media(
-        reviews, moderator=has_permission(request, "reviews:moderate"), author_path=author_path
+        reviews,
+        moderates=lambda review: selectors.can_moderate(request, review),
+        author_path=author_path,
     )
     return [review_representation(review, embedded[review.id]) for review in reviews]
 
@@ -153,19 +155,25 @@ def _review_etag(request, reviews, *, author_path: bool, now, count: int | None 
 
     `version` is the content version that guards a publish; status transitions, attestation
     and erasure change the body without bumping it, but every review write saves `updated_at`,
-    and every media write bumps `media_version` (`touch_review`). The caller's view picks the
-    media URLs; the epoch ages them.
+    and every media write bumps `media_version` (`touch_review`). The caller's view of each
+    review picks its media URLs, so it is hashed per row; the epoch ages them.
     """
 
     return etags.etag(
         "reviews",
         etags.deployment(),
         etags.signing_epoch(now),
-        has_permission(request, "reviews:moderate"),
         author_path,
         count,
         [
-            (str(r.id), r.status, r.version, r.media_version, r.updated_at.isoformat())
+            (
+                str(r.id),
+                r.status,
+                r.version,
+                r.media_version,
+                r.updated_at.isoformat(),
+                selectors.can_moderate(request, r),
+            )
             for r in reviews
         ],
     )

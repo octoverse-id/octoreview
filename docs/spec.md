@@ -57,7 +57,9 @@ stores external entity data (names, prices, descriptions stay with the caller).
 - **One predicate.** Secondary permissions (`reviews:attest`, `reviews:moderate`,
   `privacy:erase`, visibility of non-published content) go through the same grant predicate as
   primary scopes: tenant, application, namespace and capability together. A key that can write in
-  application A and attest only in B is refused attestation in A.
+  application A and attest only in B is refused attestation in A. `reviews:moderate` is judged per
+  review, by that review's own application and namespace: a grant that moderates one namespace gives
+  no moderator view of the global rows `include_global=true` adds.
 - **Application-wide resources.** `GET/PUT /applications/{id}/settings` and `POST /authors/erase`
   require a global-only or `namespace_wildcard` grant; an exact-namespace grant gets 403.
   `GET /audit-logs` with an exact-namespace grant returns only that namespace's rows.
@@ -94,8 +96,8 @@ stores external entity data (names, prices, descriptions stay with the caller).
 
 PostgreSQL is the production database. CI runs the suite on SQLite and on PostgreSQL; row-lock
 concurrency tests and covering/partial-index checks are PostgreSQL-only. All primary keys are
-UUIDs. JSON columns (`metadata`, `author_metadata`) are at most 16 KiB and at most 5 levels deep. In
-PATCH, `metadata` replaces the whole object.
+UUIDs. JSON columns (`metadata`, `author_metadata`) are at most 16 KiB and at most 5 levels deep, and hold
+no NUL character or unpaired surrogate. In PATCH, `metadata` replaces the whole object.
 
 ### 3.1 ApplicationSettings
 
@@ -487,7 +489,9 @@ then the header values (`invalid_namespace`) and the grant checks (section 2), t
   - **Sort:** `newest` (default) or `rating`.
   - **Gated filters:** listing another status, `has_pending_revision` or `media_moderation_status`
     needs `reviews:moderate`. The author path is the exception: `author_id=<id>&include_unpublished=true`
-    returns that author's non-removed reviews of any status. Anything else gets 403.
+    returns that author's non-removed reviews of any status; `status=removed` still needs
+    `reviews:moderate` there. Anything else gets 403. When the grant does not moderate the global
+    scope, a gated list silently excludes the global rows `include_global=true` would add.
 - **Detail.** `GET /reviews/{id}` returns any status with `reviews:read`, because the caller
   already holds the id.
 - **Representation.** Every review includes `is_verified_purchase`, `version` and
@@ -499,7 +503,7 @@ then the header values (`invalid_namespace`) and the grant checks (section 2), t
 
 | Caller | Gets a URL for |
 | --- | --- |
-| A `reviews:moderate` grant | every non-deleting, non-deleted media item, including moderation-rejected ones |
+| A `reviews:moderate` grant for the review's application and namespace | every non-deleting, non-deleted media item, including moderation-rejected ones |
 | The author path | media of the author's non-removed reviews, except moderation-rejected, deleting and deleted media |
 | Everyone else | publicly visible media only |
 
@@ -521,8 +525,8 @@ author; on a list it is already filtered to that author.
   ETag is computed from the rows the view already loaded, so a 304 runs no media query and signs
   no URL.
   - Review lists and details hash the ordered `(id, status, version, media_version, updated_at)` of
-    the page, the total count (lists), the caller's view (a `reviews:moderate` grant, the author
-    path), the signing epoch `floor(now / (TTL/2))`, the server version and every setting that
+    the page, whether the caller moderates each of those reviews, the total count (lists), the
+    author path, the signing epoch `floor(now / (TTL/2))`, the server version and every setting that
     shapes a read URL (storage backend, TTL, media cap, public base URLs, the S3 bucket, region,
     endpoints and addressing style; never a secret).
     `version` alone is not enough: it is the content version that guards a publish (4.4), and
@@ -1042,6 +1046,13 @@ namespace_type, namespace_id, resource_type, resource_id, request_id, data}`. Pa
 `retryable` is true for 409 `complete_in_progress`, 409 `upload_changed` and every 503.
 Errors on the local token paths carry CORS headers.
 
+**Input no field can hold.** These answer 400 `validation_error`, never 500:
+- a body that is not one JSON object, is nested too deeply to parse, holds an unpaired surrogate, or
+  is over 2.5 MB (`fields.body`);
+- a query value with a NUL character (`fields.<name>`).
+
+A `Range` header with a number longer than 19 digits answers 416 `range_not_satisfiable`.
+
 **Unknown paths.** With DEBUG off, a path that matches no route answers `not_found` with a route
 message that names the path and reminds that ids are lowercase UUIDs. The echoed path is cut to
 200 characters, with signed media tokens and service keys redacted: a path segment shaped like a
@@ -1516,6 +1527,7 @@ These are values the plan left open; this file settles them.
 | Quota exceeded at phase 3 | 422 `media_rejected` with reason `over_quota` |
 | Completion cap exceeded | 503 `too_many_completions` |
 | Local token errors | 403 `*_token_invalid`, 410 `*_token_expired`, 409 `upload_already_completed` |
+| Body over the size limit | 400 `validation_error` naming the limit, not a new 413 code: SDKs already map it |
 | Half-set namespace headers | 400 `invalid_namespace`; 400 `validation_error` on an endpoint that requires a namespace (section 2) |
 | Path/body/query application disagreement | 400 `application_mismatch` |
 | Erased review fields | `title`/`body` → `null`; `author_metadata`/`metadata` → `{"erased": true}`; `source_ref` → `null` |

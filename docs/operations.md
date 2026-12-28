@@ -135,6 +135,11 @@ surface.
     Give it the same `DATABASE_URL=...` you gave `make run`, if any.
   - Compose: `docker compose exec octoreview python manage.py createsuperuser`.
   - Anywhere else: `python manage.py createsuperuser` with the server's environment.
+
+  The prompts and the console's user forms apply Django's password rules: at least 8 characters,
+  not common, not all digits, not close to the username or email. `--noinput`, which `make
+  superuser` uses when `DJANGO_SUPERUSER_PASSWORD` is set, skips them: choose a strong password
+  yourself.
 - **Who gets in.** Active superusers only; a staff account without superuser cannot enter.
 - **Finding a page.** The sidebar groups the pages by task: Moderation (Reviews, Review media,
   Review revisions), Entities (Entities, Application settings), Diagnostics (Audit logs, Outbox

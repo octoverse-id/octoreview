@@ -7,8 +7,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- `reviews:moderate` is judged per review. A key that moderates one namespace and only reads the
+  global scope no longer lists unpublished global reviews, or gets links to their media, by adding
+  `include_global=true`; those rows are left out. It took a key with two grants, which no shipped
+  command creates.
+- `GET /reviews` with `author_id`, `include_unpublished=true` and `status=removed` needs
+  `reviews:moderate` (403 without it). It listed an author's removed reviews to any key with
+  `reviews:read`, against spec section 5.2.
+- The console applies Django's password rules to `createsuperuser` prompts and its user forms.
+  Before, a superuser password could be `1`. Existing passwords keep working.
+
+### Changed
+
+- A review `ETag` also covers whether the caller moderates each review in it, so removing a
+  `reviews:moderate` grant retires cached bodies. Every cached review body is refetched once.
+- `docs/storage.md` and the README say that uploaded photos and videos keep their embedded location
+  data, and how to strip it.
+
 ### Fixed
 
+- Bad input answers 400 `validation_error` instead of 500: a body that is not a JSON object, is
+  nested too deeply, holds an unpaired surrogate or is over 2.5 MB; `metadata` with a NUL character
+  or hundreds of levels; `entity_id=abc` on `GET /reviews`; a NUL character in any query value. A
+  `Range` header with a number of more than 19 digits answers 416.
 - `SECURITY.md` names the supported line, `1.4.x`, which gets security fixes as patch releases
   (#106). It still said no release had been published. `make version-check` now fails unless
   its `X.Y.x` and `< X.Y` name the line of the release the README names, so a minor or major
